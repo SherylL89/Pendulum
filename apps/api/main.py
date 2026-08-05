@@ -22,10 +22,22 @@ import trend_agent
 from db import Base, engine, get_db
 from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
 
-Base.metadata.create_all(engine)
-migrate.run()  # additive column migrations for existing databases
-embeddings.ensure_schema()
-jobs.start()
+def _startup():
+    """Boot steps are individually defensive: a schema or vector-store hiccup
+    must never stop the API from serving."""
+    for label, step in (
+        ("create_all", lambda: Base.metadata.create_all(engine)),
+        ("migrate", migrate.run),
+        ("vector schema", embeddings.ensure_schema),
+        ("scheduler", jobs.start),
+    ):
+        try:
+            step()
+        except Exception as e:
+            print(f"WARNING: startup step '{label}' failed: {e}")
+
+
+_startup()
 
 app = FastAPI(title="Pendulum API", version="0.2.0")
 _origins = os.environ.get("CORS_ORIGINS", "*").split(",")

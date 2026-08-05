@@ -43,27 +43,38 @@ DEFAULTS = {"FLOAT": "0", "INTEGER": "0"}
 
 
 def run() -> list[str]:
-    """Add missing columns. Returns a list of applied changes."""
+    """Add missing columns. Returns a list of applied changes.
+
+    Uses a single pooled connection (one transaction per statement, so a failed
+    ALTER on Postgres can't poison the rest) rather than a connection per column.
+    """
     applied: list[str] = []
     insp = inspect(engine)
     tables = set(insp.get_table_names())
+
+    todo: list[tuple[str, str, str]] = []
     for table, columns in WANTED.items():
         if table not in tables:
-            continue  # create_all will build it with the full schema
+            continue  # create_all builds it with the full schema
         existing = {c["name"] for c in insp.get_columns(table)}
-        for name, ddl in columns.items():
-            if name in existing:
-                continue
+        todo += [(table, name, ddl) for name, ddl in columns.items() if name not in existing]
+
+    if not todo:
+        return []
+
+    with engine.connect() as conn:
+        for table, name, ddl in todo:
             default = DEFAULTS.get(ddl)
             stmt = f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"
             if default:
                 stmt += f" DEFAULT {default}"
             try:
-                with engine.begin() as conn:
+                with conn.begin():
                     conn.execute(text(stmt))
                 applied.append(f"{table}.{name}")
             except Exception as e:  # pragma: no cover - defensive
                 print(f"WARNING: migration failed for {table}.{name}: {e}")
+
     if applied:
         print(f"Migrations applied: {', '.join(applied)}")
     return applied

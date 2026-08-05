@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+from functools import lru_cache
 
 import httpx
 from sqlalchemy import create_engine, text
@@ -18,10 +19,20 @@ from sqlalchemy import create_engine, text
 DIM = 256  # fallback dim; provider dims are projected/truncated to keep the schema stable
 
 
+@lru_cache(maxsize=4)
+def _engine_for(url: str):
+    """Engines own a connection pool and must be created ONCE per URL.
+    Creating one per call leaks connections and exhausts the database limit."""
+    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    kwargs = {} if url.startswith("sqlite") else {
+        "pool_size": 3, "max_overflow": 2, "pool_recycle": 300, "pool_pre_ping": True,
+    }
+    return create_engine(url, connect_args=connect_args, **kwargs)
+
+
 def _vector_engine():
     url = os.environ.get("VECTOR_DATABASE_URL") or os.environ.get("DATABASE_URL", "sqlite:///./pendulum.db")
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, connect_args=connect_args), url.startswith("postgresql")
+    return _engine_for(url), url.startswith("postgresql")
 
 
 def embed_text(text_in: str) -> list[float]:
