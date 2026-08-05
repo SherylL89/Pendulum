@@ -423,9 +423,12 @@ def dashboard_analytics(category: str | None = None, db: Session = Depends(get_d
 
 
 @app.post("/admin/enrich")
-def admin_enrich(limit: int = 200, use_vision: bool = False):
-    """Classify style / print / material for products not yet enriched (cached)."""
-    return enrich.run(limit=limit, use_vision=use_vision)
+def admin_enrich(limit: int = 300, use_vision: bool = False, force: bool = False):
+    """Classify subcategory / style / print / material / colour family.
+
+    Cached per product; pass force=true to reclassify everything after a logic change.
+    """
+    return enrich.run(limit=limit, use_vision=use_vision, force=force)
 
 
 @app.post("/admin/purge-demo")

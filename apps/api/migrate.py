@@ -28,6 +28,7 @@ WANTED: dict[str, dict[str, str]] = {
         "feed_position": "INTEGER",
         "style": "VARCHAR(120)",
         "print_pattern": "VARCHAR(120)",
+        "color_family": "VARCHAR(40)",
         "enriched": "INTEGER",
         "demand_score": "FLOAT",
     },

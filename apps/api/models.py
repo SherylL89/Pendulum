@@ -56,6 +56,7 @@ class Product(Base):
     # ── Phase B: AI enrichment (cached; only recomputed when unset) ──
     style: Mapped[str] = mapped_column(String(120), default="")           # "Hobo Bag", "Slip Dress"
     print_pattern: Mapped[str] = mapped_column(String(120), default="")   # "Leopard", "Solid", "Checks"
+    color_family: Mapped[str] = mapped_column(String(40), default="")     # "Tangelo" -> "Orange"
     enriched: Mapped[int] = mapped_column(Integer, default=0)             # 1 = classified
 
     # ── Phase C: demand proxy ──

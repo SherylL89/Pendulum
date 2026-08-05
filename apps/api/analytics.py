@@ -80,11 +80,14 @@ def build(db: Session, category: str | None = None, window_days: int = 90) -> di
     for row in assortment:
         row["qoq"] = share_change("subcategory", row["name"] if row["name"] != "Unspecified" else "")
 
-    # ── Colors (lists live in attrs) ──
-    color_ct: Counter = Counter()
-    for p in products:
-        for c in (p.attrs or {}).get("colors", []) or []:
-            color_ct[c] += 1
+    # ── Colors ──
+    # Prefer the normalised family (enrichment maps "Tangelo" -> Orange and drops
+    # print names like "Superbloom"); fall back to raw feed values pre-enrichment.
+    color_ct: Counter = Counter(p.color_family for p in products if p.color_family)
+    if not color_ct:
+        for p in products:
+            for c in (p.attrs or {}).get("colors", []) or []:
+                color_ct[c] += 1
     colors = _share(color_ct, sum(color_ct.values()) or 1, 8)
 
     # ── Sizes ──
