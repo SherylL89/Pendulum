@@ -51,6 +51,54 @@ def health():
     return {"ok": True}
 
 
+@app.get("/health/db")
+def health_db():
+    """Diagnostics: database reachability, pool state, and schema readiness.
+    Never raises — reports the failure instead, so it works when things are broken."""
+    import time
+
+    from sqlalchemy import inspect as sa_inspect
+
+    out: dict = {"url_host": "", "connected": False, "pool": {}, "error": None}
+    try:
+        raw = os.environ.get("DATABASE_URL", "sqlite (local)")
+        out["url_host"] = raw.split("@")[-1].split("/")[0] if "@" in raw else raw
+        out["vector_separate"] = bool(os.environ.get("VECTOR_DATABASE_URL"))
+    except Exception:
+        pass
+
+    try:
+        pool = engine.pool
+        out["pool"] = {
+            "size": getattr(pool, "size", lambda: None)(),
+            "checked_out": getattr(pool, "checkedout", lambda: None)(),
+            "overflow": getattr(pool, "overflow", lambda: None)(),
+        }
+    except Exception as e:
+        out["pool"] = {"error": str(e)}
+
+    try:
+        t0 = time.time()
+        with engine.connect() as conn:
+            conn.execute(select(func.count(Product.id)))
+        out["connected"] = True
+        out["latency_ms"] = round((time.time() - t0) * 1000)
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {str(e)[:400]}"
+        return out
+
+    try:
+        cols = {c["name"] for c in sa_inspect(engine).get_columns("products")}
+        needed = {"subcategory", "discount_pct", "sold_out_ratio", "demand_score",
+                  "style", "print_pattern", "enriched"}
+        out["schema_current"] = needed.issubset(cols)
+        out["missing_columns"] = sorted(needed - cols)
+    except Exception as e:
+        out["schema_error"] = str(e)[:200]
+
+    return out
+
+
 # ---------- dashboard ----------
 
 @app.get("/dashboard")

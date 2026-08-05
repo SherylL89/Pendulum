@@ -25,14 +25,21 @@ def _engine_for(url: str):
     Creating one per call leaks connections and exhausts the database limit."""
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     kwargs = {} if url.startswith("sqlite") else {
-        "pool_size": 3, "max_overflow": 2, "pool_recycle": 300, "pool_pre_ping": True,
+        "pool_size": 2, "max_overflow": 1, "pool_recycle": 300,
+        "pool_pre_ping": True, "pool_timeout": 10,
     }
     return create_engine(url, connect_args=connect_args, **kwargs)
 
 
 def _vector_engine():
-    url = os.environ.get("VECTOR_DATABASE_URL") or os.environ.get("DATABASE_URL", "sqlite:///./pendulum.db")
-    return _engine_for(url), url.startswith("postgresql")
+    """Reuse the main application engine when vectors live in the main database —
+    a second pool against the same server doubles connection usage for nothing."""
+    vector_url = os.environ.get("VECTOR_DATABASE_URL")
+    if not vector_url:
+        from db import DATABASE_URL, engine as main_engine
+
+        return main_engine, DATABASE_URL.startswith("postgresql")
+    return _engine_for(vector_url), vector_url.startswith("postgresql")
 
 
 def embed_text(text_in: str) -> list[float]:

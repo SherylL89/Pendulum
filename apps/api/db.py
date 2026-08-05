@@ -9,12 +9,15 @@ connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite")
 
 # Pooling matters on hosted Postgres (Supabase/RDS): connection limits are low and
 # poolers drop idle sockets. pool_pre_ping avoids handing out dead connections.
+# Deliberately small: this workload is a handful of users plus one scrape job, and
+# hosted Postgres connection limits are the binding constraint. A short timeout makes
+# connection problems fail fast and visibly instead of hanging the request.
 pool_kwargs = {} if DATABASE_URL.startswith("sqlite") else {
-    "pool_size": 5,
-    "max_overflow": 5,
+    "pool_size": 3,
+    "max_overflow": 2,
     "pool_recycle": 300,
     "pool_pre_ping": True,
-    "pool_timeout": 30,
+    "pool_timeout": 10,
 }
 
 engine = create_engine(DATABASE_URL, connect_args=connect_args, **pool_kwargs)

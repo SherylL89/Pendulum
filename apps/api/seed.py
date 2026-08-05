@@ -42,7 +42,10 @@ NL_SUBJECTS = [
 def run(reset: bool = False):
     """Safe by default: refuses to wipe a database that already has data.
     Use `python seed.py --reset` to force a full reseed (destroys scraped history!)."""
+    import migrate
+
     Base.metadata.create_all(engine)
+    migrate.run()  # existing databases may predate newer columns
     db = SessionLocal()
     existing = db.query(Product).count()
     if existing and not reset:
