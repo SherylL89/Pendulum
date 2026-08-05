@@ -10,8 +10,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import ai
+import analytics
 import embeddings
+import enrich
 import jobs
+import migrate
 import newsletter_ingest
 import pdf_export
 import scraper
@@ -20,6 +23,7 @@ from db import Base, engine, get_db
 from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
 
 Base.metadata.create_all(engine)
+migrate.run()  # additive column migrations for existing databases
 embeddings.ensure_schema()
 jobs.start()
 
@@ -350,6 +354,18 @@ def admin_snapshot():
 def admin_backfill():
     """Embed all products — run once after pointing VECTOR_DATABASE_URL at Supabase."""
     return {"embedded": scraper.backfill_embeddings()}
+
+
+@app.get("/dashboard/analytics")
+def dashboard_analytics(category: str | None = None, db: Session = Depends(get_db)):
+    """Market-level metrics powering the dashboard widgets."""
+    return analytics.build(db, category=category)
+
+
+@app.post("/admin/enrich")
+def admin_enrich(limit: int = 200, use_vision: bool = False):
+    """Classify style / print / material for products not yet enriched (cached)."""
+    return enrich.run(limit=limit, use_vision=use_vision)
 
 
 @app.post("/admin/purge-demo")

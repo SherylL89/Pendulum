@@ -3,6 +3,7 @@ import ScopeBar from "@/components/ScopeBar";
 import ProductCard from "@/components/ProductCard";
 import SnapshotButton from "@/components/SnapshotButton";
 import CategoryChart from "./chart";
+import DashboardAnalytics from "./analytics";
 import type { ProductT } from "@/lib/api";
 
 type Dash = {
@@ -43,13 +44,13 @@ export default async function Dashboard() {
         <Stat label="Sales items" value={d.stats.sales_items} />
       </div>
 
-      <div className="grid grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="card p-5">
-          <h2 className="font-semibold mb-4">Category momentum</h2>
+          <h3 className="font-semibold mb-4">Category momentum</h3>
           <CategoryChart data={d.categories} />
         </div>
         <div className="card p-5">
-          <h2 className="font-semibold mb-4">Top movers</h2>
+          <h3 className="font-semibold mb-4">Top movers</h3>
           <div className="grid grid-cols-2 gap-3">
             {d.movers.slice(0, 4).map((p) => (
               <ProductCard key={p.id} product={p} />
@@ -57,6 +58,8 @@ export default async function Dashboard() {
           </div>
         </div>
       </div>
+
+      <DashboardAnalytics />
     </div>
   );
 }

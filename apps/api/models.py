@@ -37,11 +37,29 @@ class Product(Base):
     sales_rank: Mapped[int] = mapped_column(Integer, default=0)
     review_rank: Mapped[int] = mapped_column(Integer, default=0)
     launch_date: Mapped[str] = mapped_column(String(20), default="")
-    attrs: Mapped[dict] = mapped_column(JSON, default=dict)           # size, style, material, colors
+    attrs: Mapped[dict] = mapped_column(JSON, default=dict)           # colors, sizes, raw tags
     image_hue: Mapped[int] = mapped_column(Integer, default=0)        # placeholder art seed
     image_url: Mapped[str] = mapped_column(String(500), default="")   # R2 public URL when scraped
     feedback_cache: Mapped[dict] = mapped_column(JSON, default=dict)  # cached sentiment analysis
     feedback_hash: Mapped[str] = mapped_column(String(64), default="")  # hash of reviews at cache time
+
+    # ── Phase A: structured fields captured from the source feed ──
+    subcategory: Mapped[str] = mapped_column(String(120), default="")     # "Shoulder & Crossbody Bags"
+    material: Mapped[str] = mapped_column(String(120), default="")        # "Leather"
+    compare_at_price: Mapped[float] = mapped_column(Float, default=0.0)   # original/list price
+    discount_pct: Mapped[float] = mapped_column(Float, default=0.0)       # 0 = full price
+    total_variants: Mapped[int] = mapped_column(Integer, default=0)
+    available_variants: Mapped[int] = mapped_column(Integer, default=0)
+    sold_out_ratio: Mapped[float] = mapped_column(Float, default=0.0)     # 1.0 = fully sold out
+    feed_position: Mapped[int] = mapped_column(Integer, default=0)        # brand's own merchandising rank
+
+    # ── Phase B: AI enrichment (cached; only recomputed when unset) ──
+    style: Mapped[str] = mapped_column(String(120), default="")           # "Hobo Bag", "Slip Dress"
+    print_pattern: Mapped[str] = mapped_column(String(120), default="")   # "Leopard", "Solid", "Checks"
+    enriched: Mapped[int] = mapped_column(Integer, default=0)             # 1 = classified
+
+    # ── Phase C: demand proxy ──
+    demand_score: Mapped[float] = mapped_column(Float, default=0.0)       # 0-100 inferred demand
 
     prices: Mapped[list["PricePoint"]] = relationship(back_populates="product")
     reviews: Mapped[list["Review"]] = relationship(back_populates="product")
@@ -55,6 +73,7 @@ class PricePoint(Base):
     brand_price: Mapped[float] = mapped_column(Float)
     retailer_price: Mapped[float] = mapped_column(Float)
     promo: Mapped[str] = mapped_column(String(255), default="")
+    sold_out_ratio: Mapped[float] = mapped_column(Float, default=0.0)  # tracked for demand trends
     product: Mapped[Product] = relationship(back_populates="prices")
 
 

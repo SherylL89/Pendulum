@@ -87,48 +87,137 @@ def extract_products(page_html: str, brand: str, category: str) -> list[dict]:
         return []
 
 
+SUBCATEGORY_TAGS = ("product-subcategory", "subcategory", "product-category", "category")
+
+
+def _tagged(tags: list[str], *prefixes: str) -> list[str]:
+    """Pull values from tag dialects: 'color-family GREEN', 'color: Orange', 'length:MINI'."""
+    out = []
+    for t in tags:
+        for p in prefixes:
+            m = re.match(rf"^{p}[-: ]\s*(.+)$", t, re.I)
+            if m:
+                out.append(m.group(1).strip().title())
+                break
+    return out
+
+
+def _option_values(p: dict, *names: str, keep_case: bool = False) -> list[str]:
+    """Read Shopify option lists, e.g. options:[{name:'Color', values:[...]}].
+    Size codes (XXS, XL) must keep their case; colors read better title-cased."""
+    for opt in p.get("options") or []:
+        if str(opt.get("name", "")).strip().lower() in names:
+            vals = [str(v).strip() for v in (opt.get("values") or []) if str(v).strip()]
+            return vals if keep_case else [v.title() for v in vals]
+    return []
+
+
 def parse_shopify(payload: dict) -> list[dict]:
-    """Shopify /products.json → our product schema. No AI needed — the data is structured."""
+    """Shopify /products.json → rich product records. No AI needed: the feed is structured.
+
+    Captures everything the dashboard widgets need — subcategory, colors, size runs,
+    list price vs sale price, per-variant availability, and merchandising position.
+    """
     items = []
-    for p in payload.get("products", [])[:40]:
+    for position, p in enumerate(payload.get("products", [])[:60]):
         variants = p.get("variants") or [{}]
         price = float(variants[0].get("price") or 0)
         if not p.get("title") or price <= 0:
             continue
+
         tags = p.get("tags") or []
         tags = tags if isinstance(tags, list) else [t.strip() for t in tags.split(",")]
-        # tag dialects vary by store: "color-family GREEN", "color-brown", "color: Orange"
-        colors, materials = [], []
-        for t in tags:
-            m = re.match(r"^colou?r(?:-family)?[-: ]\s*(.+)$", t, re.I)
-            if m:
-                colors.append(m.group(1).strip().title())
-                continue
-            m = re.match(r"^(?:material(?:-name)?|fabric)[-: ]\s*(.+)$", t, re.I)
-            if m:
-                materials.append(m.group(1).strip().title())
+
+        # list price → discount depth (Shopify sets compare_at_price above price when on sale)
+        compare_at = 0.0
+        for v in variants:
+            try:
+                compare_at = max(compare_at, float(v.get("compare_at_price") or 0))
+            except (TypeError, ValueError):
+                pass
+        discount_pct = round((compare_at - price) / compare_at * 100, 1) if compare_at > price else 0.0
+
+        # availability across the size run → sold-out ratio (demand proxy)
+        total = len(variants)
+        available = sum(1 for v in variants if v.get("available"))
+        sold_out_ratio = round((total - available) / total, 3) if total else 0.0
+
+        colors = _tagged(tags, "colou?r-family", "colou?r") or _option_values(p, "color", "colour")
+        sizes = _option_values(p, "size", keep_case=True) or _tagged(tags, "length")
+        materials = _tagged(tags, "material-name", "material", "fabric")
+
+        subcat = ""
+        for pref in SUBCATEGORY_TAGS:
+            vals = _tagged(tags, pref)
+            if vals:
+                subcat = vals[0]
+                break
+        if not subcat:
+            subcat = str(p.get("product_type") or "").strip().title()
+
         images = p.get("images") or []
+        body = re.sub(r"<[^>]+>", " ", p.get("body_html") or "")
         items.append({
-            "name": p["title"], "price": price,
+            "name": p["title"],
+            "price": price,
+            "compare_at_price": compare_at,
+            "discount_pct": discount_pct,
             "image_url": images[0]["src"] if images else None,
-            "colors": colors, "material": materials[0] if materials else None,
+            "colors": [c for c in colors if c][:6],
+            "sizes": [s for s in sizes if s][:12],
+            "material": materials[0] if materials else None,
+            "subcategory": subcat,
+            "total_variants": total,
+            "available_variants": available,
+            "sold_out_ratio": sold_out_ratio,
+            "feed_position": position,
+            "description": re.sub(r"\s+", " ", body).strip()[:400],
         })
     return items
 
 
-def _upsert_product(db, item: dict, brand: str, category: str, today: str) -> int:
+def demand_score(sold_out_ratio: float, feed_position: int, feed_size: int) -> float:
+    """Inferred demand (0-100) — NOT sales data, which no retailer publishes.
+
+    Two public signals: how much of the size run has sold out, and where the brand
+    merchandises the product in its own feed (winners get placed first).
+    """
+    position_score = 1 - (feed_position / feed_size) if feed_size else 0.0
+    return round((0.6 * sold_out_ratio + 0.4 * position_score) * 100, 1)
+
+
+def _upsert_product(db, item: dict, brand: str, category: str, today: str, feed_size: int = 0) -> int:
     p = db.query(Product).filter_by(name=item["name"], brand=brand).first()
     if p is None:
         p = Product(
             name=item["name"], brand=brand, category=category, price=item["price"],
-            launch_date=today, attrs={"colors": item.get("colors", []), "material": item.get("material")},
-            image_hue=random.randint(0, 360),
+            launch_date=today, image_hue=random.randint(0, 360),
         )
         db.add(p)
         db.flush()
+
     prev = p.price or item["price"]
     p.change_pct = round((item["price"] - prev) / prev * 100, 2) if prev else 0.0
     p.price = item["price"]
+
+    # Phase A: structured fields straight from the feed
+    p.attrs = {
+        "colors": item.get("colors", []),
+        "sizes": item.get("sizes", []),
+        "description": item.get("description", ""),
+    }
+    p.subcategory = item.get("subcategory") or p.subcategory or ""
+    p.material = item.get("material") or p.material or ""
+    p.compare_at_price = item.get("compare_at_price") or 0.0
+    p.discount_pct = item.get("discount_pct") or 0.0
+    p.total_variants = item.get("total_variants") or 0
+    p.available_variants = item.get("available_variants") or 0
+    p.sold_out_ratio = item.get("sold_out_ratio") or 0.0
+    p.feed_position = item.get("feed_position") or 0
+
+    # Phase C: demand proxy
+    p.demand_score = demand_score(p.sold_out_ratio, p.feed_position, feed_size or item.get("feed_size") or 1)
+
     if item.get("image_url"):
         try:
             data = httpx.get(item["image_url"], timeout=15).content
@@ -137,9 +226,15 @@ def _upsert_product(db, item: dict, brand: str, category: str, today: str) -> in
             p.image_url = url or item["image_url"]
         except Exception:
             p.image_url = item["image_url"]
-    db.add(PricePoint(product_id=p.id, date=today, brand_price=item["price"],
-                      retailer_price=item["price"], promo=item.get("promo", "")))
-    embeddings.upsert(p.id, embeddings.embed_text(embeddings.product_text(p)))
+
+    promo = f"{p.discount_pct}% off" if p.discount_pct else item.get("promo", "")
+    db.add(PricePoint(product_id=p.id, date=today, brand_price=p.compare_at_price or item["price"],
+                      retailer_price=item["price"], promo=promo,
+                      sold_out_ratio=p.sold_out_ratio))
+    try:  # vector store is best-effort — never fail ingestion over it
+        embeddings.upsert(p.id, embeddings.embed_text(embeddings.product_text(p)))
+    except Exception as e:
+        print(f"WARNING: embedding upsert failed for product {p.id}: {e}")
     return p.id
 
 
@@ -160,6 +255,9 @@ def _demo_drift(db, today: str) -> int:
 
 def snapshot() -> dict:
     """One ingestion run across all sources (or demo drift when none configured)."""
+    import migrate
+
+    migrate.run()
     embeddings.ensure_schema()
     db = SessionLocal()
     today = str(datetime.utcnow().date())
@@ -176,8 +274,9 @@ def snapshot() -> dict:
                         items = parse_shopify(resp.json())  # structured Shopify feed, no AI needed
                     else:
                         items = extract_products(resp.text, src["brand"], src["category"])
+                    feed_size = len(items)
                     for item in items:
-                        _upsert_product(db, item, src["brand"], src["category"], today)
+                        _upsert_product(db, item, src["brand"], src["category"], today, feed_size)
                         counts += 1
                 except Exception:
                     continue
