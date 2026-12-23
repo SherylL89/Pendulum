@@ -1,6 +1,7 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
-sqlalchemy>=2.0
+sqlalchemy>=2.0,<2.1  # 2.1 maps postgresql:// to psycopg 3; we ship psycopg2
+alembic>=1.16
 pydantic>=2.6
 python-multipart>=0.0.9
 anthropic>=0.40
