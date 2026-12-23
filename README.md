@@ -20,7 +20,8 @@ Recreated from the original Figma wireframes with a modern full-stack + AI archi
 cd apps/api
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python seed.py            # creates pendulum.db with sample data
+alembic upgrade head      # creates/updates the schema (pendulum.db by default)
+python seed.py            # adds sample data
 uvicorn main:app --reload # http://localhost:8000 (docs at /docs)
 
 # 2. Frontend (new terminal)
