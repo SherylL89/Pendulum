@@ -22,6 +22,7 @@ from datetime import timezone
 from sqlalchemy import func, or_, select, update
 
 import ai
+import derived
 from db import SessionLocal
 from models import ProductV2, RawFeedArchive, Variant
 
@@ -354,6 +355,8 @@ def run(limit: int | None = None, use_vision: bool = False, force: bool = False,
     with SessionLocal() as db:
         retryable = db.scalar(select(func.count(ProductV2.id)).where(_is_pending()))
     result = {"enriched": sum(counts.values()), **counts, "retryable": retryable}
+    if result["enriched"]:
+        derived.refresh()  # the daily aggregates group by category
     print(f"Enrichment finished: {json.dumps(result)}")
     return result
 

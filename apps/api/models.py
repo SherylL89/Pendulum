@@ -268,3 +268,18 @@ class RawFeedArchive(Base):
     pages: Mapped[int | None]
     bytes_raw: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ───────────────────────── v2: tenant configuration ─────────────────────────
+
+class Watchlist(TenantOwned, Base):
+    __tablename__ = "watchlists"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    active: Mapped[bool] = mapped_column(server_default="1")
+
+
+class WatchlistSource(Base):
+    """Has no tenant_id: always reach it through Watchlist."""
+    __tablename__ = "watchlist_sources"
+    watchlist_id: Mapped[int] = mapped_column(ForeignKey("watchlists.id"), primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), primary_key=True)
