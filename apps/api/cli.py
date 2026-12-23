@@ -1,0 +1,50 @@
+"""One-shot commands for managed cron. Emit one JSON report on stdout."""
+
+import argparse
+import json
+import sys
+import time
+from contextlib import redirect_stdout
+
+
+def collect() -> dict:
+    # Keep scraper diagnostics (including SCRAPE_SOURCES parsing) off stdout.
+    with redirect_stdout(sys.stderr):
+        import scraper
+
+        result = scraper.snapshot()
+    return {
+        "status": "success" if result["mode"] == "live" and not result["failures"] else "failed",
+        "items": result["items"],
+        "sources": [{"source": row["url"], "status": row["status"], "items": row["items"]}
+                    for row in result["sources"]],
+    }
+
+
+def freshness() -> dict:
+    from db import SessionLocal
+    from freshness import source_freshness
+
+    with SessionLocal() as db:
+        rows = source_freshness(db)
+    healthy = bool(rows) and not any(row["overdue"] for row in rows)
+    return {"status": "success" if healthy else "failed", "sources": rows}
+
+
+def main(argv=None) -> int:
+    commands = {"collect": collect, "freshness": freshness}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=commands)
+    command = parser.parse_args(argv).command
+    start = time.monotonic()
+    try:
+        report = commands[command]()
+    except Exception as exc:
+        report = {"status": "failed", "error": type(exc).__name__}
+    report.update(command=command, duration_seconds=round(time.monotonic() - start, 3))
+    print(json.dumps(report, default=lambda timestamp: timestamp.isoformat()))
+    return int(report["status"] != "success")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
