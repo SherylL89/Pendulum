@@ -1,23 +1,31 @@
+import { logout, SESSION } from "./session";
+
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, { cache: "no-store", ...init });
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return res.json();
+export async function request(path: string, init?: RequestInit) {
+  const headers = new Headers(init?.headers);
+  const token = localStorage.getItem(SESSION);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(BASE + path, { cache: "no-store", ...init, headers });
+  if (res.status === 401 && token && token === localStorage.getItem(SESSION)) logout();
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => null))?.detail;
+    throw new Error(typeof detail === "string" ? detail : res.status === 422
+      ? "Check the information you entered." : "Request failed. Please try again.");
+  }
+  return res;
 }
 
-export async function post<T>(path: string, body?: unknown): Promise<T | null> {
-  try {
-    const res = await fetch(`${BASE}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (!res.ok) throw new Error(String(res.status));
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await request(path, init)).json();
+}
+
+export function json(body: unknown, method = "POST"): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+export function post<T>(path: string, body?: unknown): Promise<T | null> {
+  return api<T>(path, json(body)).catch(() => null);
 }
 
 export type ProductT = {
@@ -26,5 +34,3 @@ export type ProductT = {
   launch_date: string; attrs: Record<string, unknown>; image_hue: number;
   image_url?: string;
 };
-
-export const API_BASE = BASE;

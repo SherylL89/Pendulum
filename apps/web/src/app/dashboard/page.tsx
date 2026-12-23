@@ -1,4 +1,7 @@
-import { api } from "@/lib/api";
+"use client";
+
+import { useCurrentUser } from "@/lib/auth";
+import { useApi } from "@/lib/useApi";
 import ScopeBar from "@/components/ScopeBar";
 import ProductCard from "@/components/ProductCard";
 import SnapshotButton from "@/components/SnapshotButton";
@@ -13,8 +16,10 @@ type Dash = {
   categories: { category: string; count: number; avg_change: number }[];
 };
 
-export default async function Dashboard() {
-  const d = await api<Dash>("/dashboard").catch(() => null);
+export default function Dashboard() {
+  const user = useCurrentUser();
+  const { data: d, failed } = useApi<Dash>("/dashboard");
+  if (!failed && !d) return <p>Loading…</p>;
   if (!d) return <p role="alert">Unable to load data.</p>;
 
   return (
@@ -30,7 +35,7 @@ export default async function Dashboard() {
               <span key={t} className={`px-3 py-1.5 rounded-lg border ${i === 0 ? "bg-ink text-white border-ink" : "border-ink/15"}`}>{t}</span>
             ))}
           </div>
-          <SnapshotButton />
+          {user.role === "admin" && <SnapshotButton />}
         </div>
       </header>
 

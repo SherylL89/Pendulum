@@ -49,7 +49,7 @@ export default function DashboardAnalytics({ category }: { category?: string }) 
 
   if (err) return <Empty msg="Analytics unavailable — is the API reachable?" />;
   if (!d) return <SkeletonGrid />;
-  if (!d.total) return <Empty msg="No products yet. Hit ⟳ Refresh data to ingest your sources." />;
+  if (!d.total) return <Empty msg="No products yet. Check back after the next successful collection." />;
 
   return (
     <div className="space-y-4">

@@ -1,5 +1,8 @@
+"use client";
+
+import { useApi } from "@/lib/useApi";
 import Link from "next/link";
-import { api, type ProductT } from "@/lib/api";
+import { type ProductT } from "@/lib/api";
 import Swatch from "@/components/Swatch";
 import PriceChart from "./chart";
 
@@ -7,8 +10,9 @@ type Detail = ProductT & {
   history: { date: string; brand_price: number; retailer_price: number; promo: string }[];
 };
 
-export default async function ProductDetail({ params }: { params: { id: string } }) {
-  const p = await api<Detail>(`/products/${params.id}`).catch(() => null);
+export default function ProductDetail({ params }: { params: { id: string } }) {
+  const { data: p, failed } = useApi<Detail>(`/products/${params.id}`);
+  if (!failed && !p) return <p>Loading…</p>;
   if (!p) return <p role="alert">Unable to load data.</p>;
 
   const up = p.change_pct >= 0;

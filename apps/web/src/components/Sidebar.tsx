@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import Logo from "./Logo";
 
 const NAV = [
@@ -17,6 +18,7 @@ const NAV = [
 ];
 
 export default function Sidebar() {
+  const { user, logout } = useAuth();
   const path = usePathname();
   const [unread, setUnread] = useState(0);
   useEffect(() => {
@@ -52,7 +54,10 @@ export default function Sidebar() {
           );
         })}
       </nav>
-      <div className="mt-auto px-6 py-5 text-xs text-ink/40">
+      <div className="mt-auto px-6 py-5 text-sm space-y-2">
+        <div className="font-bold truncate">{user.name}</div>
+        <div className="text-ink/60 truncate" title={user.email}>{user.email}</div>
+        <button className="block underline" onClick={logout}>Log out</button>
         <Link href="/onboarding" className="underline hover:text-ink">Redo setup</Link>
       </div>
     </aside>
