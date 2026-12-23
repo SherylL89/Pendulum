@@ -1,4 +1,4 @@
-"""The derived views (defined in migration 0006_signals): columns, and refreshing them.
+"""The derived views (defined in migration 0007_signals): columns, and refreshing them.
 
 Each row is an observed availability change, or demand inferred from one. The feeds show
 whether a variant is available, never how many units exist or were bought."""

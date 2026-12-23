@@ -1,18 +1,17 @@
-"""Watchlists and the derived layer: availability transitions, demand signals, daily aggregates
+"""The derived layer: availability transitions, demand signals, daily aggregates
 
 Snapshots are the only stored facts. Everything here can be dropped and recomputed.
 PostgreSQL uses materialized views, refreshed by refresh_derived_views() after each
 collection. SQLite (dev) has none, so it uses plain views over the same SQL.
 
-Revision ID: 0006_signals
-Revises: 0005_merge
+Revision ID: 0007_signals
+Revises: 0006_digest
 """
 
-import sqlalchemy as sa
 from alembic import op
 
-revision = "0006_signals"
-down_revision = "0005_merge"
+revision = "0007_signals"
+down_revision = "0006_digest"
 branch_labels = None
 depends_on = None
 
@@ -188,33 +187,7 @@ def _is_postgres() -> bool:
     return op.get_context().dialect.name == "postgresql"
 
 
-def _create_watchlists() -> None:
-    op.create_table(
-        "watchlists",
-        sa.Column("id", sa.Integer, primary_key=True),
-        sa.Column("tenant_id", sa.Integer, sa.ForeignKey("tenants.id"), nullable=False),
-        sa.Column("active", sa.Boolean, nullable=False, server_default=sa.true()),
-    )
-    op.create_index("ix_watchlists_tenant_id", "watchlists", ["tenant_id"])
-    op.create_table(
-        "watchlist_sources",
-        sa.Column("watchlist_id", sa.Integer, sa.ForeignKey("watchlists.id"), primary_key=True),
-        sa.Column("source_id", sa.Integer, sa.ForeignKey("sources.id"), primary_key=True),
-    )
-    if _is_postgres():
-        op.execute("ALTER TABLE watchlists ENABLE ROW LEVEL SECURITY")
-        op.execute("""CREATE POLICY tenant_scope ON watchlists USING
-            (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::integer)""")
-        op.execute("ALTER TABLE watchlist_sources ENABLE ROW LEVEL SECURITY")
-        op.execute("""CREATE POLICY tenant_scope ON watchlist_sources USING
-            (EXISTS (SELECT 1 FROM watchlists WHERE id = watchlist_id))""")
-
-
 def upgrade() -> None:
-    # The digest branch (Phase 6) creates the same two tables; whichever runs first wins.
-    if not sa.inspect(op.get_bind()).has_table("watchlists"):
-        _create_watchlists()
-
     if _is_postgres():
         dates = {"days_between": "(observed_on - previous_on)", "observed_minus_13": "observed_on - 13",
                  "a_minus_13": "a.observed_on - 13", "a_plus_13": "a.observed_on + 13"}
@@ -243,5 +216,3 @@ def downgrade() -> None:
     kind = "MATERIALIZED VIEW" if _is_postgres() else "VIEW"
     for name in reversed(VIEWS):
         op.execute(f"DROP {kind} {name}")
-    op.execute("DROP TABLE IF EXISTS watchlist_sources")
-    op.execute("DROP TABLE IF EXISTS watchlists")

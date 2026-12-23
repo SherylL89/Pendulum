@@ -61,6 +61,8 @@ def test_cold_start_and_changes(watched, run):
         assert week["watchlist"]["events"][0]["event_type"] == "restock"
         db.query(SourceRun).filter_by(observed_on=DAY1.date()).update({"complete": False})
         db.flush()
+        if db.get_bind().dialect.name == "postgresql":  # materialized there, plain views on SQLite
+            db.execute(text("SELECT refresh_derived_views()"))
         assert digest.daily_digest(db, 1, day2.date())["watchlist"]["price_drops"]["count"] is None
         assert digest.weekly_digest(db, 1, day2.date())["watchlist"]["events"] == []
 

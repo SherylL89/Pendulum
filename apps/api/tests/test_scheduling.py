@@ -72,6 +72,7 @@ def test_freshness(db, monkeypatch, capsys):
 
 @pytest.mark.parametrize("status,code", [("success", 0), ("partial", 1), ("failed", 1)])
 def test_collect(monkeypatch, capsys, status, code, db):
+    import enrich
     import scraper
     row = {"url": "store", "status": status, "items": 4 if status != "failed" else 0}
     monkeypatch.setattr(scraper, "snapshot", lambda: {
@@ -79,7 +80,16 @@ def test_collect(monkeypatch, capsys, status, code, db):
         "sources": [row], "failures": [] if status == "success" else [row],
         "derived_refreshed": True,
     })
+    monkeypatch.setattr(enrich, "run", lambda: {"enriched": 4})
     assert cli.main(["collect"]) == code
     report = json.loads(capsys.readouterr().out)
+    assert report["enrichment"] == {"enriched": 4}
     assert report["duration_seconds"] >= 0
     assert report["sources"] == [{"source": "store", "status": status, "items": row["items"]}]
+
+    def broken():
+        raise RuntimeError("model offline")
+
+    monkeypatch.setattr(enrich, "run", broken)
+    assert cli.main(["collect"]) == code  # enrichment never decides the outcome
+    assert json.loads(capsys.readouterr().out)["enrichment"] == {"error": "RuntimeError"}

@@ -13,6 +13,15 @@ def collect() -> dict:
         import scraper
 
         result = scraper.snapshot()
+        # The snapshots are already committed. Whatever is not enriched stays pending for
+        # the next run, so an enrichment error must not fail the collection.
+        try:
+            import enrich
+
+            enrichment = enrich.run()
+        except Exception as exc:
+            print(f"ERROR: enrichment failed: {type(exc).__name__}: {exc}")
+            enrichment = {"error": type(exc).__name__}
     return {
         "status": "success" if result["mode"] == "live" and not result["failures"]
         and result["derived_refreshed"] else "failed",
@@ -20,6 +29,7 @@ def collect() -> dict:
         "items": result["items"],
         "sources": [{"source": row["url"], "status": row["status"], "items": row["items"]}
                     for row in result["sources"]],
+        "enrichment": enrichment,
     }
 
 

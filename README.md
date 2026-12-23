@@ -63,8 +63,8 @@ once after connecting), Cloudflare R2 for images.
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
 (IMAP fetch), `POST /admin/backfill-embeddings`, `POST /admin/enrich`.
 
-**Enrichment** is meant to follow every collection: schedule `python -m enrich` (from `apps/api`)
-after it, or call `enrich.run()` from the collection command.
+**Enrichment** runs at the end of every `python -m cli collect`. An enrichment error is reported
+but does not fail the collection. To run it by hand, use `python -m enrich` (from `apps/api`).
 It picks up new products and keyword fallbacks; Claude results are kept unless you pass
 `--changed` (inputs differ from those stored in `products.enrichment_inputs`) or `--force`.
 
@@ -116,8 +116,8 @@ the collector using the JSON format in `.env.example`.
 Enable email or on-call notifications for nonzero exits and missed starts on
 both jobs. Keep the hourly check independent so a skipped daily job still
 triggers an alert. Each command writes a JSON report to stdout with total
-duration in seconds. Collection reports per-source status and item counts,
-and exits 1 for partial or failed runs or no live results. Diagnostics go to
+duration in seconds. Collection reports per-source status and item counts and
+the enrichment result, and exits 1 for partial or failed runs or no live results. Diagnostics go to
 stderr. Exit 0 means success.
 
 The watchdog exits 1 if there are no active sources, the query fails, or any
@@ -129,7 +129,7 @@ IMAP and weekly trends remain manual until separately scheduled.
 
 ## Signals and derived views
 
-Migration `0006_signals` derives three views from complete collection runs. Partial and
+Migration `0007_signals` derives three views from complete collection runs. Partial and
 failed runs never create a change, they only widen the interval in which it happened.
 
 | View | Contents |
@@ -190,8 +190,8 @@ Port 587 uses STARTTLS. Set `SMTP_PORT=465` for implicit TLS. The signed unsubsc
 link opens a confirmation form. Submitting it disables both scheduled emails for
 that user. Rotating the signing key invalidates existing links.
 
-Schedule these commands from `apps/api` after the day's UTC collection and
-enrichment. Run the second command once a week, for example on Monday.
+Schedule these commands from `apps/api` after the day's UTC collection, which
+includes enrichment. Run the second command once a week, for example on Monday.
 
 ```sh
 python -m cli digest-daily
