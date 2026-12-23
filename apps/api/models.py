@@ -195,10 +195,11 @@ class ProductV2(Base):
     normalized_material: Mapped[str | None] = mapped_column(Text)
     normalized_color: Mapped[str | None] = mapped_column(Text)
     normalized_print: Mapped[str | None] = mapped_column(Text)
-    enriched: Mapped[bool] = mapped_column(server_default=false())
+    enriched: Mapped[bool] = mapped_column(server_default=false())  # true only when enrichment_source = claude
     enrichment_source: Mapped[str | None] = mapped_column(Text)  # claude | keyword_fallback (retryable)
     enrichment_model: Mapped[str | None] = mapped_column(Text)
     enrichment_version: Mapped[int] = mapped_column(server_default="0")
+    enrichment_inputs: Mapped[dict | None] = mapped_column(JSON)  # exactly what the normalized_* values were derived from
 
 
 class Variant(Base):
