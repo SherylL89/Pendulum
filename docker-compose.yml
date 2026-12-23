@@ -21,6 +21,12 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
       INBOX_TENANT_ID: ${INBOX_TENANT_ID:-}
       TREND_TENANT_ID: ${TREND_TENANT_ID:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      FROM_EMAIL: ${FROM_EMAIL:-}
       SEED_ON_START: "1"
     ports: ["8000:8000"]
     depends_on:

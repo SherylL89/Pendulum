@@ -19,6 +19,7 @@ from models import Tenant, User
 
 router = APIRouter(prefix="/auth")
 PUBLIC = {("GET", "/health"), ("GET", "/docs"), ("GET", "/openapi.json"),
+          ("GET", "/digest/unsubscribe"), ("POST", "/digest/unsubscribe"),
           ("POST", "/auth/login"), ("POST", "/auth/register")}
 DUMMY_HASH = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt())
 

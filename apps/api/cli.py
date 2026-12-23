@@ -33,8 +33,15 @@ def freshness() -> dict:
     return {"status": "success" if healthy else "failed", "sources": rows}
 
 
+def deliver_digest(cadence):
+    from digest_email import deliver
+    return deliver(cadence)
+
+
 def main(argv=None) -> int:
-    commands = {"collect": collect, "freshness": freshness}
+    commands = {"collect": collect, "freshness": freshness,
+                "digest-daily": lambda: deliver_digest("daily"),
+                "digest-weekly": lambda: deliver_digest("weekly")}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=commands)
     command = parser.parse_args(argv).command

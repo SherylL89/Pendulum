@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON, CheckConstraint, DateTime, Float, ForeignKey, Integer, LargeBinary, Numeric, String, Text,
-    UniqueConstraint, false, func,
+    UniqueConstraint, false, func, true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -30,6 +30,7 @@ class User(TenantOwned, Base):
     email: Mapped[str] = mapped_column(String(255), unique=True)
     role: Mapped[str] = mapped_column(String(20), default="member")
     password_hash: Mapped[str | None] = mapped_column(String(60), deferred=True)
+    digest_unsubscribed: Mapped[bool] = mapped_column(server_default=false())
     __table_args__ = (CheckConstraint("role IN ('admin','member','viewer')", name="user_role"),)
 
 
@@ -275,7 +276,7 @@ class RawFeedArchive(Base):
 class Watchlist(TenantOwned, Base):
     __tablename__ = "watchlists"
     id: Mapped[int] = mapped_column(primary_key=True)
-    active: Mapped[bool] = mapped_column(server_default="1")
+    active: Mapped[bool] = mapped_column(server_default=true())
 
 
 class WatchlistSource(Base):
