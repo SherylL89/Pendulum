@@ -1,10 +1,18 @@
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON, CheckConstraint, DateTime, Float, ForeignKey, Integer, LargeBinary, Numeric, String, Text,
+    UniqueConstraint, false, func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
 
+# Schema changes go through Alembic (migrations/), never create_all().
+
+# ───────────────────────── v1 (legacy) ─────────────────────────
+# Kept so existing endpoints keep working until later phases replace them.
 
 class User(Base):
     __tablename__ = "users"
@@ -24,8 +32,8 @@ class Preference(Base):
     price_tier: Mapped[str] = mapped_column(String(30), default="High Street")
 
 
-class Product(Base):
-    __tablename__ = "products"
+class LegacyProduct(Base):
+    __tablename__ = "v1_products"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255))
     brand: Mapped[str] = mapped_column(String(120))
@@ -69,22 +77,22 @@ class Product(Base):
 class PricePoint(Base):
     __tablename__ = "price_points"
     id: Mapped[int] = mapped_column(primary_key=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("v1_products.id"))
     date: Mapped[str] = mapped_column(String(20))
     brand_price: Mapped[float] = mapped_column(Float)
     retailer_price: Mapped[float] = mapped_column(Float)
     promo: Mapped[str] = mapped_column(String(255), default="")
     sold_out_ratio: Mapped[float] = mapped_column(Float, default=0.0)  # tracked for demand trends
-    product: Mapped[Product] = relationship(back_populates="prices")
+    product: Mapped[LegacyProduct] = relationship(back_populates="prices")
 
 
 class Review(Base):
     __tablename__ = "reviews"
     id: Mapped[int] = mapped_column(primary_key=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("v1_products.id"))
     text: Mapped[str] = mapped_column(Text)
     rating: Mapped[int] = mapped_column(Integer, default=5)
-    product: Mapped[Product] = relationship(back_populates="reviews")
+    product: Mapped[LegacyProduct] = relationship(back_populates="reviews")
 
 
 class Collection(Base):
@@ -96,8 +104,8 @@ class Collection(Base):
     shared_with: Mapped[list] = mapped_column(JSON, default=list)     # user ids
 
 
-class Newsletter(Base):
-    __tablename__ = "newsletters"
+class LegacyNewsletter(Base):
+    __tablename__ = "v1_newsletters"
     id: Mapped[int] = mapped_column(primary_key=True)
     brand: Mapped[str] = mapped_column(String(120))
     subject: Mapped[str] = mapped_column(String(255))
@@ -124,3 +132,127 @@ class TrendReport(Base):
     summary: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+# v1 code imports these names. Once it is gone, delete the aliases and rename
+# ProductV2 to Product.
+Product = LegacyProduct
+Newsletter = LegacyNewsletter
+
+
+# ───────────────────────── v2: shared market data ─────────────────────────
+# Every observed_on is the calendar date in UTC.
+
+class Source(Base):
+    __tablename__ = "sources"
+    __table_args__ = (UniqueConstraint("canonical_url", name="uq_sources_canonical_url"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    canonical_url: Mapped[str] = mapped_column(Text)
+    platform: Mapped[str] = mapped_column(Text)              # shopify | html | ...
+    currency: Mapped[str] = mapped_column(Text)              # ISO code as sold; no default, never assume USD
+    status: Mapped[str] = mapped_column(Text, server_default="active")  # active | blocked | removed
+    robots_txt_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Brand(Base):
+    __tablename__ = "brands"
+    __table_args__ = (UniqueConstraint("name", name="uq_brands_name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    discovered_from_vendor: Mapped[bool] = mapped_column(server_default=false())
+
+
+class ProductV2(Base):
+    __tablename__ = "products"
+    __table_args__ = (UniqueConstraint("source_id", "external_id", name="uq_products_source_id_external_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"))
+    external_id: Mapped[str] = mapped_column(Text)           # Shopify product ID
+    handle: Mapped[str | None] = mapped_column(Text)
+    vendor: Mapped[str | None] = mapped_column(Text)         # brand from the feed, not source config
+    title: Mapped[str] = mapped_column(Text)
+    brand_id: Mapped[int | None] = mapped_column(ForeignKey("brands.id"), index=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))       # from the feed
+    created_at_source: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # from the feed
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    image_url: Mapped[str | None] = mapped_column(Text)
+    raw_category: Mapped[str | None] = mapped_column(Text)   # from the feed; normalized_* only from enrichment
+    normalized_category: Mapped[str | None] = mapped_column(Text)
+    normalized_subcategory: Mapped[str | None] = mapped_column(Text)
+    normalized_material: Mapped[str | None] = mapped_column(Text)
+    normalized_color: Mapped[str | None] = mapped_column(Text)
+    normalized_print: Mapped[str | None] = mapped_column(Text)
+    enriched: Mapped[bool] = mapped_column(server_default=false())
+    enrichment_source: Mapped[str | None] = mapped_column(Text)  # claude | keyword_fallback (retryable)
+    enrichment_model: Mapped[str | None] = mapped_column(Text)
+    enrichment_version: Mapped[int] = mapped_column(server_default="0")
+
+
+class Variant(Base):
+    __tablename__ = "variants"
+    __table_args__ = (UniqueConstraint("product_id", "external_id", name="uq_variants_product_id_external_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    external_id: Mapped[str] = mapped_column(Text)           # Shopify variant ID
+    size: Mapped[str | None] = mapped_column(Text)
+    color: Mapped[str | None] = mapped_column(Text)
+    sku: Mapped[str | None] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SourceRun(Base):
+    """One row per source per UTC day; a same-day retry updates it.
+
+    A run that found nothing is a failure (complete=false, status='failed'), which the
+    check constraints back up. A retry must not downgrade a row that is already complete:
+    that day's snapshots share this row, so its `complete` flag is the only record that
+    they came from a complete run."""
+    __tablename__ = "source_runs"
+    __table_args__ = (
+        UniqueConstraint("source_id", "observed_on", name="uq_source_runs_source_id_observed_on"),
+        CheckConstraint("status <> 'success' OR items_found > 0", name="ck_source_runs_success_has_items"),
+        CheckConstraint("NOT complete OR status = 'success'", name="ck_source_runs_complete_is_success"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"))
+    observed_on: Mapped[date]
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text)                # success | partial | failed
+    pages_fetched: Mapped[int] = mapped_column(server_default="0")
+    items_found: Mapped[int] = mapped_column(server_default="0")
+    items_upserted: Mapped[int] = mapped_column(server_default="0")
+    complete: Mapped[bool] = mapped_column(server_default=false())  # every page fetched, and items found
+    error_message: Mapped[str | None] = mapped_column(Text)
+
+
+class VariantSnapshot(Base):
+    """Daily grain. On (variant_id, observed_on) conflict, UPDATE: a later complete run
+    replaces the row, but a partial run must never overwrite a complete one. The
+    collector enforces that; the database does not."""
+    __tablename__ = "variant_snapshots"
+    __table_args__ = (
+        UniqueConstraint("variant_id", "observed_on", name="uq_variant_snapshots_variant_id_observed_on"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    variant_id: Mapped[int] = mapped_column(ForeignKey("variants.id"))
+    run_id: Mapped[int] = mapped_column(ForeignKey("source_runs.id"))
+    observed_on: Mapped[date]
+    available: Mapped[bool]
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2))   # in sources.currency
+    compare_at_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    feed_position: Mapped[int | None]
+
+
+class RawFeedArchive(Base):
+    __tablename__ = "raw_feed_archive"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"))
+    observed_on: Mapped[date]
+    response_body: Mapped[bytes] = mapped_column(LargeBinary)  # compressed JSON
+    pages: Mapped[int | None]
+    bytes_raw: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

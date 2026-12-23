@@ -14,20 +14,18 @@ import analytics
 import embeddings
 import enrich
 import jobs
-import migrate
 import newsletter_ingest
 import pdf_export
 import scraper
 import trend_agent
-from db import Base, engine, get_db
+from db import engine, get_db
 from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
 
 def _startup():
-    """Boot steps are individually defensive: a schema or vector-store hiccup
-    must never stop the API from serving."""
+    """Boot steps are individually defensive: a vector-store or scheduler hiccup
+    must never stop the API from serving. The schema itself is owned by Alembic
+    (`alembic upgrade head`), never by app startup."""
     for label, step in (
-        ("create_all", lambda: Base.metadata.create_all(engine)),
-        ("migrate", migrate.run),
         ("vector schema", embeddings.ensure_schema),
         ("scheduler", jobs.start),
     ):
@@ -88,7 +86,7 @@ def health_db():
         return out
 
     try:
-        cols = {c["name"] for c in sa_inspect(engine).get_columns("products")}
+        cols = {c["name"] for c in sa_inspect(engine).get_columns(Product.__tablename__)}
         needed = {"subcategory", "discount_pct", "sold_out_ratio", "demand_score",
                   "style", "print_pattern", "enriched"}
         out["schema_current"] = needed.issubset(cols)
