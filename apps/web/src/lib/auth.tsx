@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { api } from "./api";
 import { expiresAt, logout, SESSION } from "./session";
 
-type User = { id: number; email: string; name: string; role: string; tenant_id: number };
+type User = { id: number; email: string; name: string; role: string; tenant_id: number; operator: boolean };
 const Auth = createContext<User | null>(null);
 
 export function useCurrentUser() {
@@ -20,7 +20,7 @@ export function useAuth() {
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const path = usePathname();
-  const isPublic = path === "/login" || path === "/register";
+  const isPublic = path === "/login" || path === "/register" || path === "/invite";
   const [user, setUser] = useState<User>();
   const [failed, setFailed] = useState(false);
 

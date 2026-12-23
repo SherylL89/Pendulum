@@ -69,18 +69,12 @@ def render_html(report: dict, unsubscribe: str) -> str:
     return "".join(parts)
 
 
-def send(report: dict, tenant_id: int, user_id: int, recipient: str):
-    base = os.environ["PUBLIC_API_URL"].rstrip("/")
-    if urlsplit(base).scheme != "https" or not urlsplit(base).hostname:
-        raise ValueError("PUBLIC_API_URL must be an HTTPS URL")
-    token = jwt.encode({"aud": "unsubscribe", "uid": user_id, "tid": tenant_id},
-                       auth.signing_key(), algorithm="HS256")
-    link = f"{base}/digest/unsubscribe?token={token}"
+def send_html(recipient: str, subject: str, html: str):
     message = EmailMessage()
     message["From"] = os.environ["FROM_EMAIL"]
     message["To"] = recipient
-    message["Subject"] = f"Pendulum · {report['cadence'].title()} digest · {report['date']}"
-    message.set_content(render_html(report, link), subtype="html")
+    message["Subject"] = subject
+    message.set_content(html, subtype="html")
     host, port = os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "587"))
     context = ssl.create_default_context()
     connection = (smtplib.SMTP_SSL(host, port, timeout=20, context=context) if port == 465
@@ -91,6 +85,17 @@ def send(report: dict, tenant_id: int, user_id: int, recipient: str):
         if os.getenv("SMTP_USER"):
             smtp.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
         smtp.send_message(message, to_addrs=[recipient])
+
+
+def send(report: dict, tenant_id: int, user_id: int, recipient: str):
+    base = os.environ["PUBLIC_API_URL"].rstrip("/")
+    if urlsplit(base).scheme != "https" or not urlsplit(base).hostname:
+        raise ValueError("PUBLIC_API_URL must be an HTTPS URL")
+    token = jwt.encode({"aud": "unsubscribe", "uid": user_id, "tid": tenant_id},
+                       auth.signing_key(), algorithm="HS256")
+    link = f"{base}/digest/unsubscribe?token={token}"
+    send_html(recipient, f"Pendulum · {report['cadence'].title()} digest · {report['date']}",
+              render_html(report, link))
 
 
 def deliver(cadence: digest.Cadence) -> dict:

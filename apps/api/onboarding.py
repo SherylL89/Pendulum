@@ -39,7 +39,7 @@ def company(body: Company, user: Profile = Depends(current_user), db: Session = 
         raise HTTPException(422, "Enter a company name.")
     tenant = db.get(Tenant, user.tenant_id)
     tenant.company = body.company.strip()
-    tenant.setup_step = 2
+    tenant.setup_step = max(tenant.setup_step, 2)  # also edited from settings, after setup
     db.commit()
     return {"step": 2}
 

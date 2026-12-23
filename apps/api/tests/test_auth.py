@@ -110,7 +110,14 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(self.b.post(f"/newsletters/{nid}/read").status_code, 404)
 
     def test_live_role(self):
+        # Signups administer their team, not the platform.
+        self.assertEqual(self.b.get("/auth/me").json()["role"], "admin")
+        self.assertFalse(self.b.get("/auth/me").json()["operator"])
         self.assertEqual(self.b.post("/admin/snapshot").status_code, 403)
+        operator = patch.dict(os.environ, {"OPERATOR_TENANT_ID": str(self.b.get("/auth/me").json()["tenant_id"])})
+        operator.start()
+        self.addCleanup(operator.stop)
+        self.assertEqual(self.a.get("/health/db").status_code, 403)
         for role, expected in (("viewer", 403), ("admin", 200), ("member", 403)):
             with self.engine.begin() as conn:
                 conn.execute(text("UPDATE users SET role=:role WHERE name='bob'"), {"role": role})
