@@ -455,12 +455,13 @@ def dashboard_analytics(category: str | None = None, db: Session = Depends(get_d
 
 
 @app.post("/admin/enrich")
-def admin_enrich(limit: int = 300, use_vision: bool = False, force: bool = False):
-    """Classify subcategory / style / print / material / colour family.
+def admin_enrich(limit: int = 300, use_vision: bool = False, force: bool = False, changed: bool = False):
+    """Normalize v2 products by hand; the scheduled run is enrich.run() after collection.
 
-    Cached per product; pass force=true to reclassify everything after a logic change.
+    changed=true also redoes Claude results whose inputs have changed since; force=true
+    redoes everything (after a logic change).
     """
-    return enrich.run(limit=limit, use_vision=use_vision, force=force)
+    return enrich.run(limit=limit, use_vision=use_vision, force=force, changed=changed)
 
 
 @app.post("/admin/purge-demo")

@@ -51,6 +51,7 @@ synthesized: a failed scrape is logged and writes nothing, and missing sentiment
 | Trend agent (gather → draft → verify → publish, retries) | Claude | `ANTHROPIC_API_KEY` |
 | Vector similarity search | pgvector + Voyage/OpenAI embeddings | `VECTOR_DATABASE_URL`, `VOYAGE_API_KEY` |
 | Daily collection (Shopify `/products.json`, v2 schema) | httpx, no AI | `SCRAPE_SOURCES` |
+| Product normalization (category, material, color, print) after collection | Claude, else retryable keyword rules | `ANTHROPIC_API_KEY` |
 | Newsletter inbox ingestion + classification | IMAP + Claude | `IMAP_HOST/USER/PASSWORD` |
 | Product images | Cloudflare R2 | `R2_*` |
 
@@ -59,7 +60,12 @@ See `.env.example` for the full list. Recommended production setup: AWS RDS for
 once after connecting), Cloudflare R2 for images.
 
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
-(IMAP fetch), `POST /admin/backfill-embeddings`.
+(IMAP fetch), `POST /admin/backfill-embeddings`, `POST /admin/enrich`.
+
+**Enrichment** is meant to follow every collection: schedule `python -m enrich` (from `apps/api`)
+after it, or call `enrich.run()` from the collection command.
+It picks up new products and keyword fallbacks; Claude results are kept unless you pass
+`--changed` (inputs differ from those stored in `products.enrichment_inputs`) or `--force`.
 
 All writes (`POST`), `/admin/*`, `/health/db`, `/health/freshness` and `/products/{id}/similar` require an `X-Admin-Secret` header
 matching the `ADMIN_SECRET` env var; without that variable they return 503.
