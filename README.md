@@ -20,6 +20,7 @@ Recreated from the original Figma wireframes with a modern full-stack + AI archi
 cd apps/api
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+export JWT_SECRET="$(openssl rand -hex 32)"
 alembic upgrade head      # creates/updates the schema (pendulum.db by default)
 python seed.py            # adds sample data
 uvicorn main:app --reload # http://localhost:8000 (docs at /docs)
@@ -30,12 +31,12 @@ npm install
 npm run dev               # http://localhost:3000
 ```
 
-The web app works even without the API running — it falls back to built-in mock data. With the API up you get live data from the seed.
+The web client must send the bearer header described below to access protected data.
 
 ## Quick start (Docker)
 
 ```bash
-cp .env.example .env      # optionally add ANTHROPIC_API_KEY
+cp .env.example .env      # set JWT_SECRET using openssl rand -hex 32
 docker compose up --build # web :3000, api :8000, postgres :5432
 ```
 
@@ -62,8 +63,34 @@ once after connecting), Cloudflare R2 for images.
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
 (IMAP fetch), `POST /admin/backfill-embeddings`.
 
-All writes (`POST`), `/admin/*`, `/health/db` and `/products/{id}/similar` require an `X-Admin-Secret` header
-matching the `ADMIN_SECRET` env var; without that variable they return 503.
+### API sessions and tenancy
+
+Set a stable, random `JWT_SECRET` of at least 32 bytes and list trusted browser origins
+in `ALLOWED_ORIGINS` (comma-separated, defaults to http://localhost:3000). Changing the
+secret invalidates all sessions.
+
+1. POST JSON with `email` and `password` to `/auth/register`. Passwords must have at
+   least 12 characters after trimming and fit in 72 UTF-8 bytes. Signups create a new
+   tenant with a member account. Existing seed and invited users have no password and
+   cannot log in until an operator provisions a bcrypt hash.
+2. POST the same JSON to `/auth/login`. Copy the response's `Authorization` header
+   unchanged into subsequent requests. The bearer JWT expires after seven days.
+   Both endpoints return only the profile in JSON. Use HTTPS and redact authorization headers.
+3. GET `/auth/me` to check the current profile. Only signup, login, GET `/health`,
+   `/docs` and `/openapi.json` are public. Viewers can read, members can also write.
+   Reserve `admin` for trusted operators because `/admin/*` changes shared market
+   data. Assign roles directly in the database. Role changes apply on the next request.
+
+Run `alembic upgrade head` as the schema owner before deploying. Legacy private rows
+belong to tenant 1. Set `INBOX_TENANT_ID` and `TREND_TENANT_ID` to enable the respective
+tenant jobs when the scheduler is on. Market products and prices remain shared.
+
+For production PostgreSQL, run the API under a separate non-owner role without
+superuser or BYPASSRLS privileges. Grant only required table operations and sequence
+usage, including the tenant ID sequence. Run migrations separately and start the API
+with `uvicorn main:app --host 0.0.0.0 --port 8000`. The local Compose example uses
+one database owner for migrations and runtime, which bypasses PostgreSQL row security.
+Give collectors a separate role with access only to shared market tables.
 
 **Seeding is safe:** `python seed.py` refuses to touch a non-empty database; use
 `--reset` only when you intend to wipe scraped history.

@@ -14,15 +14,26 @@ from db import Base
 # ───────────────────────── v1 (legacy) ─────────────────────────
 # Kept so existing endpoints keep working until later phases replace them.
 
-class User(Base):
+class Tenant(Base):
+    __tablename__ = "tenants"
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class TenantOwned:
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+
+
+class User(TenantOwned, Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     email: Mapped[str] = mapped_column(String(255), unique=True)
-    role: Mapped[str] = mapped_column(String(20), default="member")  # admin | member
+    role: Mapped[str] = mapped_column(String(20), default="member")
+    password_hash: Mapped[str | None] = mapped_column(String(60), deferred=True)
+    __table_args__ = (CheckConstraint("role IN ('admin','member','viewer')", name="user_role"),)
 
 
-class Preference(Base):
+class Preference(TenantOwned, Base):
     __tablename__ = "preferences"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
@@ -95,7 +106,7 @@ class Review(Base):
     product: Mapped[LegacyProduct] = relationship(back_populates="reviews")
 
 
-class Collection(Base):
+class Collection(TenantOwned, Base):
     __tablename__ = "collections"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
@@ -104,7 +115,7 @@ class Collection(Base):
     shared_with: Mapped[list] = mapped_column(JSON, default=list)     # user ids
 
 
-class LegacyNewsletter(Base):
+class LegacyNewsletter(TenantOwned, Base):
     __tablename__ = "v1_newsletters"
     id: Mapped[int] = mapped_column(primary_key=True)
     brand: Mapped[str] = mapped_column(String(120))
@@ -123,7 +134,7 @@ class ScrapeRun(Base):
     items: Mapped[int] = mapped_column(Integer, default=0)
 
 
-class TrendReport(Base):
+class TrendReport(TenantOwned, Base):
     __tablename__ = "trend_reports"
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(255))

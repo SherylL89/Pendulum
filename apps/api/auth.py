@@ -1,0 +1,153 @@
+"""Bearer sessions. Only login returns a credential, via the Authorization header."""
+
+import os
+from datetime import datetime, timedelta, timezone
+
+import bcrypt
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, EmailStr, SecretStr, field_validator
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
+from starlette._utils import get_route_path
+
+from db import SessionLocal, engine, tenant_context
+from models import Tenant, User
+
+router = APIRouter(prefix="/auth")
+PUBLIC = {("GET", "/health"), ("GET", "/docs"), ("GET", "/openapi.json"),
+          ("POST", "/auth/login"), ("POST", "/auth/register")}
+DUMMY_HASH = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt())
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+    password: SecretStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize(cls, value):
+        return value.lower()
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value):
+        raw = value.get_secret_value()
+        if len(raw.strip()) < 12 or len(raw.encode()) > 72:
+            raise ValueError("Password must have at least 12 non-padding characters and at most 72 bytes")
+        return value
+
+
+class Profile(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    tenant_id: int
+    email: str
+    name: str
+    role: str
+
+
+def signing_key():
+    key = os.getenv("JWT_SECRET", "")
+    if len(key.encode()) < 32:
+        raise HTTPException(503, "Authentication unavailable")
+    return key
+
+
+def authenticate(header: str) -> Profile:
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() == "bearer":
+        try:
+            claims = jwt.decode(token, signing_key(), algorithms=["HS256"],
+                                options={"require": ["sub", "exp", "iat", "tenant_id"]})
+            with SessionLocal(tenant_id=claims["tenant_id"]) as db:
+                user = db.get(User, int(claims["sub"]))
+                if user and user.password_hash and user.role in ("admin", "member", "viewer"):
+                    return Profile.model_validate(user)
+        except (jwt.InvalidTokenError, TypeError, ValueError):
+            pass
+    raise HTTPException(401, "Invalid or missing session", headers={"WWW-Authenticate": "Bearer"})
+
+
+async def require_session(request: Request, call_next):
+    path = get_route_path(request.scope)
+    if (request.method, path) in PUBLIC:
+        return await call_next(request)
+    try:
+        user = await run_in_threadpool(authenticate, request.headers.get("authorization", ""))
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)
+    admin_only = path.startswith("/admin/") or path.rstrip("/") in ("/admin", "/health/db")
+    if ((admin_only and user.role != "admin")
+            or (request.method not in ("GET", "HEAD") and user.role == "viewer")):
+        return JSONResponse({"detail": "Insufficient permissions"}, 403)
+    request.state.user = user
+    scope = tenant_context.set(user.tenant_id)
+    try:
+        return await call_next(request)
+    finally:
+        tenant_context.reset(scope)
+
+
+def current_user(request: Request) -> Profile:
+    return request.state.user
+
+
+def current_tenant(user: Profile = Depends(current_user)) -> int:
+    return user.tenant_id
+
+
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI includes raw input (including passwords) in default validation errors.
+    return JSONResponse({"detail": [{"loc": e["loc"], "type": e["type"]}
+                                    for e in exc.errors()]}, 422)
+
+
+@router.post("/register", status_code=201)
+def register(body: Credentials) -> Profile:
+    signing_key()
+    hashed = bcrypt.hashpw(body.password.get_secret_value().encode(), bcrypt.gensalt()).decode()
+    # Reserve the tenant ID before INSERT so even the initial write satisfies RLS.
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            tid = conn.scalar(text("SELECT nextval(pg_get_serial_sequence('tenants','id'))"))
+            conn.execute(text("SELECT set_config('app.tenant_id', :id, true)"), {"id": str(tid)})
+            conn.execute(Tenant.__table__.insert().values(id=tid))
+        else:
+            tid = conn.execute(Tenant.__table__.insert()).inserted_primary_key[0]
+        values = dict(tenant_id=tid, email=body.email, name=body.email.split("@")[0][:120],
+                      role="member")
+        try:
+            uid = conn.execute(User.__table__.insert().values(**values, password_hash=hashed)
+                               ).inserted_primary_key[0]
+        except IntegrityError:
+            raise HTTPException(409, "Email unavailable") from None
+        return Profile(id=uid, **values)
+
+
+@router.post("/login")
+def login(body: Credentials, response: Response) -> Profile:
+    key = signing_key()
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT set_config('app.login_email', :email, true)"), {"email": body.email})
+        row = conn.execute(select(User.__table__).where(User.email == body.email)).mappings().first()
+    valid = bcrypt.checkpw(body.password.get_secret_value().encode(),
+                           row["password_hash"].encode() if row and row["password_hash"] else DUMMY_HASH)
+    if not valid or not row or not row["password_hash"]:
+        raise HTTPException(401, "Invalid credentials")
+    now = datetime.now(timezone.utc)
+    token = jwt.encode({"sub": str(row["id"]), "tenant_id": row["tenant_id"],
+                        "iat": now, "exp": now + timedelta(days=7)}, key, algorithm="HS256")
+    response.headers["Authorization"] = f"Bearer {token}"
+    response.headers["Cache-Control"] = "no-store"
+    return Profile.model_validate(row)
+
+
+@router.get("/me")
+def me(user: Profile = Depends(current_user)) -> Profile:
+    return user
