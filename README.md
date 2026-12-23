@@ -96,6 +96,9 @@ usage, including the tenant ID sequence. Run migrations separately and start the
 with `uvicorn main:app --host 0.0.0.0 --port 8000`. The local Compose example uses
 one database owner for migrations and runtime, which bypasses PostgreSQL row security.
 Give collectors a separate role with access only to shared market tables.
+Unless `VECTOR_DATABASE_URL` points elsewhere, also create the similarity table once as the
+owner, with `python -c "import embeddings; embeddings.ensure_schema()"`, and grant the API role
+`SELECT, INSERT, UPDATE` on `product_embeddings`. Without it `/products/{id}/similar` returns 500.
 
 **Seeding is safe:** `python seed.py` refuses to touch a non-empty database; use
 `--reset` only when you intend to wipe scraped history.

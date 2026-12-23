@@ -14,7 +14,7 @@ import os
 from functools import lru_cache
 
 import httpx
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 
 DIM = 256  # fallback dim; provider dims are projected/truncated to keep the schema stable
 
@@ -94,6 +94,8 @@ def product_text(p) -> str:
 
 def ensure_schema():
     engine, is_pg = _vector_engine()
+    if inspect(engine).has_table("product_embeddings"):
+        return  # a restricted API role may use the table but not run the DDL below
     with engine.begin() as conn:
         if is_pg:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
