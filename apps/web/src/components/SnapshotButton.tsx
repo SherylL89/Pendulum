@@ -13,12 +13,10 @@ export default function SnapshotButton() {
     setMsg("");
     try {
       const res = await fetch(`${API_BASE}/admin/snapshot`, { method: "POST" });
+      if (!res.ok) throw new Error(String(res.status));
       const d = await res.json();
-      setMsg(
-        d.mode === "live"
-          ? `Scraped ${d.items} products — reloading…`
-          : `Updated ${d.items} products (demo mode) — reloading…`
-      );
+      if (d.mode !== "live") throw new Error("Snapshot unavailable");
+      setMsg(`Scraped ${d.items} products — reloading…`);
       setTimeout(() => window.location.reload(), 800);
       return;
     } catch {

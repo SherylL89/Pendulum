@@ -1,21 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, post } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import { useState } from "react";
+import { post } from "@/lib/api";
 
 type Member = { id: number; name: string; email: string; role: string };
 
 export default function Team() {
-  const [members, setMembers] = useState<Member[]>([]);
+  const { data: members, failed, reload: load } = useApi<Member[]>("/team");
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
 
-  const load = () => api<Member[]>("/team", "team").then(setMembers);
-  useEffect(() => { load(); }, []);
+  if (failed) return <p role="alert">Unable to load data.</p>;
+  if (!members) return <p>Loading…</p>;
 
   async function invite() {
     setError("");
-    if (members.length >= 10) {
+    if (members && members.length >= 10) {
       setError("Pendulum team has reached 10 members — you can't add more people.");
       return;
     }

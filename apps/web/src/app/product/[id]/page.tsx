@@ -5,15 +5,12 @@ import PriceChart from "./chart";
 
 type Detail = ProductT & {
   history: { date: string; brand_price: number; retailer_price: number; promo: string }[];
-  feedback: {
-    aspects: { aspect: string; positive: number; negative: number; keywords: string[] }[];
-    top_terms: { term: string; weight: number }[];
-    source: string;
-  };
 };
 
 export default async function ProductDetail({ params }: { params: { id: string } }) {
-  const p = await api<Detail>(`/products/${params.id}`, "product");
+  const p = await api<Detail>(`/products/${params.id}`).catch(() => null);
+  if (!p) return <p role="alert">Unable to load data.</p>;
+
   const up = p.change_pct >= 0;
   return (
     <div className="space-y-8">
@@ -47,36 +44,6 @@ export default async function ProductDetail({ params }: { params: { id: string }
       <section className="card p-6">
         <h3 className="font-semibold mb-4">History price & promotion</h3>
         <PriceChart history={p.history} />
-      </section>
-
-      <section className="card p-6">
-        <h3 className="font-semibold mb-1">Feedback analysis</h3>
-        <p className="text-xs text-ink/40 mb-5">
-          {p.feedback.source === "claude" ? "Live analysis by Claude" : "Sample analysis — set ANTHROPIC_API_KEY for live"}
-        </p>
-        <div className="grid grid-cols-3 gap-4 mb-6">
-          {p.feedback.aspects.map((a) => (
-            <div key={a.aspect} className="border border-ink/10 rounded-lg p-4">
-              <div className="font-medium mb-2">{a.aspect}</div>
-              <div className="h-2 rounded-full bg-ink/10 overflow-hidden">
-                <div className="h-full bg-accent" style={{ width: `${a.positive}%` }} />
-              </div>
-              <div className="flex justify-between text-xs mt-1 text-ink/50">
-                <span>{a.positive}% positive</span><span>{a.negative}%</span>
-              </div>
-              <div className="flex flex-wrap gap-1 mt-3">
-                {a.keywords.map((k) => (<span key={k} className="chip">{k}</span>))}
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
-          {p.feedback.top_terms.map((t) => (
-            <span key={t.term} style={{ fontSize: `${Math.max(13, t.weight)}px` }} className="font-medium text-ink/70">
-              {t.term}
-            </span>
-          ))}
-        </div>
       </section>
     </div>
   );

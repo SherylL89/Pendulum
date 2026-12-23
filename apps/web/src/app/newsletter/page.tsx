@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { API_BASE, api, post } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import { useState } from "react";
+import { API_BASE, post } from "@/lib/api";
 
 type NL = { id: number; brand: string; subject: string; kind: string; received_at: string; read?: boolean };
 type Resp = { brands: string[]; items: NL[] };
@@ -11,14 +12,11 @@ const KINDS = ["Sales Promotions", "New Product Announcement", "Editorial / Blog
 export default function Newsletter() {
   const [brand, setBrand] = useState("");
   const [kind, setKind] = useState("");
-  const [data, setData] = useState<Resp>({ brands: [], items: [] });
 
-  useEffect(() => {
-    const q = new URLSearchParams();
-    if (brand) q.set("brand", brand);
-    if (kind) q.set("kind", kind);
-    api<Resp>(`/newsletters?${q}`, "newsletters").then(setData);
-  }, [brand, kind]);
+  const q = new URLSearchParams();
+  if (brand) q.set("brand", brand);
+  if (kind) q.set("kind", kind);
+  const { data, failed, setData } = useApi<Resp>(`/newsletters?${q}`);
 
   return (
     <div className="space-y-6">
@@ -27,7 +25,7 @@ export default function Newsletter() {
       <div className="flex gap-3">
         <select value={brand} onChange={(e) => setBrand(e.target.value)} className="border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white">
           <option value="">All brands</option>
-          {data.brands.map((b) => (<option key={b}>{b}</option>))}
+          {data?.brands.map((b) => (<option key={b}>{b}</option>))}
         </select>
         <select value={kind} onChange={(e) => setKind(e.target.value)} className="border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white">
           <option value="">All types</option>
@@ -36,14 +34,15 @@ export default function Newsletter() {
         <button className="btn ml-auto">Download all PDF</button>
       </div>
 
+      {failed && <p role="alert">Unable to load data.</p>}
       <div className="grid grid-cols-3 gap-4">
-        {data.items.map((n) => (
+        {data?.items.map((n) => (
           <div
             key={n.id}
             onClick={() => {
               if (!n.read) {
                 post(`/newsletters/${n.id}/read`);
-                setData((d) => ({ ...d, items: d.items.map((x) => (x.id === n.id ? { ...x, read: true } : x)) }));
+                setData((d) => d && ({ ...d, items: d.items.map((x) => (x.id === n.id ? { ...x, read: true } : x)) }));
               }
             }}
             className={`card p-5 space-y-2 hover:shadow-md transition-shadow cursor-pointer ${n.read ? "opacity-60" : ""}`}

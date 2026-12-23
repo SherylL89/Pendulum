@@ -1,23 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { API_BASE, api, post } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import { useState } from "react";
+import { API_BASE, post } from "@/lib/api";
 
 type Report = { id: number; title: string; kind: string; season: string; summary: string; body: string };
 
 export default function Trends() {
   const [tab, setTab] = useState<"industry" | "social">("industry");
-  const [reports, setReports] = useState<Report[]>([]);
+  const { data: reports, failed, reload: load } = useApi<Report[]>("/trends");
   const [generating, setGenerating] = useState(false);
   const [open, setOpen] = useState<Report | null>(null);
 
-  const load = () => api<Report[]>("/trends", "trends").then(setReports);
-  useEffect(() => { load(); }, []);
+  if (failed) return <p role="alert">Unable to load data.</p>;
+  if (!reports) return <p>Loading…</p>;
 
   async function generate() {
     setGenerating(true);
     await post("/trends/generate");
-    await load();
+    load();
     setGenerating(false);
   }
 

@@ -1,24 +1,18 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { useApi } from "@/lib/useApi";
+import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { API_BASE, type ProductT } from "@/lib/api";
-import { MOCK } from "@/lib/mock";
+import { type ProductT } from "@/lib/api";
 import Swatch from "@/components/Swatch";
 
 function CompareInner() {
   const params = useSearchParams();
   const ids = params.get("ids") || "";
-  const [products, setProducts] = useState<ProductT[]>([]);
-
-  useEffect(() => {
-    if (!ids) return;
-    fetch(`${API_BASE}/products/compare?ids=${ids}`)
-      .then((r) => r.json())
-      .then(setProducts)
-      .catch(() => setProducts(MOCK.products.slice(0, 3) as ProductT[]));
-  }, [ids]);
+  const { data: products = [], failed } = useApi<ProductT[]>(
+    ids ? `/products/compare?ids=${encodeURIComponent(ids)}` : null
+  );
 
   const rows: [string, (p: ProductT) => React.ReactNode][] = [
     ["Brand", (p) => p.brand],
@@ -41,7 +35,9 @@ function CompareInner() {
         <Link href="/collections" className="text-sm text-ink/50 hover:text-ink">← Back to Collection</Link>
         <h1 className="font-display text-4xl font-bold mt-2">Product Comparison</h1>
       </div>
-      {products.length === 0 ? (
+      {failed ? (
+        <p role="alert">Unable to load products.</p>
+      ) : products.length === 0 ? (
         <p className="text-ink/50">Select 2–6 products in a collection, then hit Compare.</p>
       ) : (
         <div className="card overflow-x-auto">

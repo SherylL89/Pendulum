@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useApi } from "@/lib/useApi";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, post, type ProductT } from "@/lib/api";
+import { post, type ProductT } from "@/lib/api";
 import ProductCard from "@/components/ProductCard";
 
 type Coll = { id: number; name: string; count: number; shared_with: number[]; products: ProductT[] };
@@ -10,16 +11,13 @@ type Member = { id: number; name: string; email: string; role: string };
 
 export default function Collections() {
   const router = useRouter();
-  const [colls, setColls] = useState<Coll[]>([]);
-  const [team, setTeam] = useState<Member[]>([]);
+  const { data: colls, failed, reload: load } = useApi<Coll[]>("/collections");
+  const { data: team = [], failed: teamFailed } = useApi<Member[]>("/team");
   const [selected, setSelected] = useState<number[]>([]);
   const [shareFor, setShareFor] = useState<Coll | null>(null);
 
-  const load = () => api<Coll[]>("/collections", "collections").then(setColls);
-  useEffect(() => {
-    load();
-    api<Member[]>("/team", "team").then(setTeam);
-  }, []);
+  if (failed || teamFailed) return <p role="alert">Unable to load data.</p>;
+  if (!colls) return <p>Loading…</p>;
 
   const toggle = (id: number) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length < 6 ? [...s, id] : s));
