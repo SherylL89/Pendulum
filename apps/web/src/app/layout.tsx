@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import Main from "@/components/Main";
-import Sidebar from "@/components/Sidebar";
-import TopBar from "@/components/TopBar";
+import AppShell from "@/components/AppShell";
+import { AuthGuard } from "@/lib/auth";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -21,13 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body>
-        <div className="flex min-h-screen">
-          <Sidebar />
-          <div className="flex-1 min-w-0 flex flex-col">
-            <TopBar />
-            <Main>{children}</Main>
-          </div>
-        </div>
+        <AuthGuard><AppShell>{children}</AppShell></AuthGuard>
       </body>
     </html>
   );

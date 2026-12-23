@@ -8,7 +8,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, EmailStr, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
@@ -41,6 +41,10 @@ class Credentials(BaseModel):
         if len(raw.strip()) < 12 or len(raw.encode()) > 72:
             raise ValueError("Password must have at least 12 non-padding characters and at most 72 bytes")
         return value
+
+
+class Registration(Credentials):
+    company: str = Field(default="", max_length=120)
 
 
 class Profile(BaseModel):
@@ -110,7 +114,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 
 @router.post("/register", status_code=201)
-def register(body: Credentials) -> Profile:
+def register(body: Registration) -> Profile:
     signing_key()
     hashed = bcrypt.hashpw(body.password.get_secret_value().encode(), bcrypt.gensalt()).decode()
     # Reserve the tenant ID before INSERT so even the initial write satisfies RLS.
@@ -118,9 +122,10 @@ def register(body: Credentials) -> Profile:
         if conn.dialect.name == "postgresql":
             tid = conn.scalar(text("SELECT nextval(pg_get_serial_sequence('tenants','id'))"))
             conn.execute(text("SELECT set_config('app.tenant_id', :id, true)"), {"id": str(tid)})
-            conn.execute(Tenant.__table__.insert().values(id=tid))
+            conn.execute(Tenant.__table__.insert().values(id=tid, company=body.company.strip()))
         else:
-            tid = conn.execute(Tenant.__table__.insert()).inserted_primary_key[0]
+            tid = conn.execute(Tenant.__table__.insert().values(
+                company=body.company.strip())).inserted_primary_key[0]
         values = dict(tenant_id=tid, email=body.email, name=body.email.split("@")[0][:120],
                       role="member")
         try:

@@ -42,12 +42,34 @@ class AuthTest(unittest.TestCase):
         cls.public = TestClient(app)
         for client, name in ((cls.a, "alice"), (cls.b, "bob")):
             credentials = {"email": f"{name}@example.com", "password": "very long password"}
-            registered = client.post("/auth/register", json=credentials)
+            registered = client.post("/auth/register", json={**credentials, "company": name.title()})
             assert registered.status_code == 201
             logged_in = client.post("/auth/login", json=credentials)
             assert logged_in.json() == registered.json()
             assert set(logged_in.json()) == {"id", "name", "tenant_id", "role", "email"}
             client.headers["Authorization"] = logged_in.headers["Authorization"]
+
+    def test_setup(self):
+        self.assertEqual(self.a.get("/onboarding").json()["company"], "Alice")
+        with self.engine.begin() as conn:
+            conn.execute(text("INSERT INTO sources (canonical_url, platform, currency) "
+                              "VALUES ('https://shop.example', 'shopify', 'USD')"))
+        self.assertEqual(self.a.put("/onboarding/company", json={"company": "ABC"}).status_code, 200)
+        path = "/onboarding/competitors"
+        body = {"urls": ["https://shop.example/products.json"]}
+        for _ in range(2):
+            self.assertEqual(self.a.put(path, json=body).status_code, 200)
+        self.assertEqual(self.a.put(path, json={"urls": ["https://other.example"]}).status_code, 422)
+        self.assertEqual(self.a.put("/onboarding/categories", json={"categories": ["Tops"]}).status_code, 200)
+        self.assertEqual(self.a.put("/onboarding/complete").status_code, 200)
+        self.assertEqual(self.a.get("/onboarding").json(), {
+            "company": "ABC", "step": 5, "urls": ["https://shop.example"], "categories": ["Tops"]})
+        self.assertEqual(self.b.get("/onboarding").json(), {
+            "company": "Bob", "step": 1, "urls": [], "categories": []})
+        self.assertEqual(self.a.get("/dashboard").json()["preference"]["categories"], ["Tops"])
+        self.assertEqual(self.b.get("/dashboard").json()["preference"]["categories"], [])
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.scalar(text("SELECT count(*) FROM watchlist_sources")), 1)
 
     def test_public_and_session(self):
         for path in ("/health", "/docs", "/openapi.json"):

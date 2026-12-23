@@ -2,7 +2,8 @@
 
 import { useApi } from "@/lib/useApi";
 import { useState } from "react";
-import { API_BASE, post } from "@/lib/api";
+import PdfButton from "@/components/PdfButton";
+import { post } from "@/lib/api";
 
 type NL = { id: number; brand: string; subject: string; kind: string; received_at: string; read?: boolean };
 type Resp = { brands: string[]; items: NL[] };
@@ -58,13 +59,7 @@ export default function Newsletter() {
             </div>
             <span className="chip">{n.kind}</span>
             <div className="font-semibold leading-snug">{n.subject}</div>
-            <a
-              href={`${API_BASE}/newsletters/${n.id}/pdf`}
-              onClick={(e) => e.stopPropagation()}
-              className="text-sm text-accentDark font-medium hover:underline inline-block"
-            >
-              ↓ Download PDF
-            </a>
+            <PdfButton path={`/newsletters/${n.id}/pdf`} />
           </div>
         ))}
       </div>

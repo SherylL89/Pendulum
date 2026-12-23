@@ -2,7 +2,8 @@
 
 import { useApi } from "@/lib/useApi";
 import { useState } from "react";
-import { API_BASE, post } from "@/lib/api";
+import PdfButton from "@/components/PdfButton";
+import { post } from "@/lib/api";
 
 type Report = { id: number; title: string; kind: string; season: string; summary: string; body: string };
 
@@ -53,9 +54,7 @@ export default function Trends() {
             <p className="text-sm text-ink/60">{r.summary}</p>
             <div className="flex items-center gap-3 mt-2">
               <button onClick={() => setOpen(r)} className="btn !px-3 !py-1.5">View detail</button>
-              <a href={`${API_BASE}/trends/${r.id}/pdf`} className="text-sm text-accentDark font-medium hover:underline">
-                ↓ PDF
-              </a>
+              <PdfButton path={`/trends/${r.id}/pdf`} />
             </div>
           </div>
         ))}

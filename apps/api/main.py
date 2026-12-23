@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 import ai
 import analytics
 import auth
+import onboarding
 import digest
 import digest_email
 import embeddings
@@ -44,6 +45,7 @@ app = FastAPI(title="Pendulum API", version="0.2.0")
 
 app.include_router(auth.router)
 app.include_router(signals.router)
+app.include_router(onboarding.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
 _origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
@@ -77,8 +79,8 @@ def health_db():
 # ---------- dashboard ----------
 
 @app.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-    pref = db.scalar(select(Preference).limit(1))
+def dashboard(db: Session = Depends(get_db), user: auth.Profile = Depends(auth.current_user)):
+    pref = db.scalar(select(Preference).filter_by(user_id=user.id))
     total = db.scalar(select(func.count(Product.id)))
     new_items = db.scalar(select(func.count(Product.id)).where(Product.change_pct > 0))
     # biggest absolute movers first; newest arrivals break ties (e.g. day one, all 0%)
