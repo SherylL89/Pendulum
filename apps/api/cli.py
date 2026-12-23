@@ -48,8 +48,13 @@ def deliver_digest(cadence):
     return deliver(cadence)
 
 
+def sync_sales():
+    from sales_sync import sync_all
+    return sync_all()
+
+
 def main(argv=None) -> int:
-    commands = {"collect": collect, "freshness": freshness,
+    commands = {"sync-sales": sync_sales, "collect": collect, "freshness": freshness,
                 "digest-daily": lambda: deliver_digest("daily"),
                 "digest-weekly": lambda: deliver_digest("weekly")}
     parser = argparse.ArgumentParser(description=__doc__)

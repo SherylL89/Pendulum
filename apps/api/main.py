@@ -26,6 +26,8 @@ import newsletter_ingest
 import pdf_export
 import scraper
 import signals
+import calibration
+import shopify_oauth
 import trend_agent
 from db import SessionLocal, engine, get_db
 from freshness import source_freshness
@@ -47,6 +49,8 @@ _startup()
 app = FastAPI(title="Pendulum API", version="0.2.0")
 
 app.include_router(auth.router)
+app.include_router(shopify_oauth.router)
+app.include_router(calibration.router)
 app.include_router(signals.router)
 app.include_router(onboarding.router)
 app.middleware("http")(auth.require_session)
@@ -54,7 +58,7 @@ app.add_exception_handler(RequestValidationError, auth.validation_error)
 _origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
             if o.strip() and "*" not in o]
 app.add_middleware(
-    CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    CORSMiddleware, allow_origins=_origins, allow_credentials=True, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
 )
 
