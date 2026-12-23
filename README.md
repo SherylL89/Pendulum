@@ -61,7 +61,7 @@ once after connecting), Cloudflare R2 for images.
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
 (IMAP fetch), `POST /admin/backfill-embeddings`.
 
-All writes (`POST`), `/admin/*` and `/products/{id}/similar` require an `X-Admin-Secret` header
+All writes (`POST`), `/admin/*`, `/health/db` and `/products/{id}/similar` require an `X-Admin-Secret` header
 matching the `ADMIN_SECRET` env var; without that variable they return 503.
 
 **Seeding is safe:** `python seed.py` refuses to touch a non-empty database; use

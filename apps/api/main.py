@@ -46,11 +46,13 @@ app = FastAPI(title="Pendulum API", version="0.2.0")
 
 def _requires_secret(method: str, path: str) -> bool:
     """Every write is protected by default, so new endpoints can't be left open by accident.
-    /similar is a read, but calls the paid embedding API on each request."""
+    /similar is a read, but calls the paid embedding API on each request; /health/db
+    exposes the database host and error text."""
     if method == "OPTIONS":  # CORS preflight cannot carry custom headers
         return False
     return (method not in ("GET", "HEAD")
             or path.startswith("/admin/")
+            or path.rstrip("/") == "/health/db"
             or path.rstrip("/").endswith("/similar"))
 
 
