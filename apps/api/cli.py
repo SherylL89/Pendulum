@@ -14,7 +14,9 @@ def collect() -> dict:
 
         result = scraper.snapshot()
     return {
-        "status": "success" if result["mode"] == "live" and not result["failures"] else "failed",
+        "status": "success" if result["mode"] == "live" and not result["failures"]
+        and result["derived_refreshed"] else "failed",
+        "derived_refreshed": result["derived_refreshed"],
         "items": result["items"],
         "sources": [{"source": row["url"], "status": row["status"], "items": row["items"]}
                     for row in result["sources"]],

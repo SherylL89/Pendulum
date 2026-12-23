@@ -24,6 +24,7 @@ from protego import Protego
 from sqlalchemy import delete, select
 from sqlalchemy.dialects import postgresql, sqlite
 
+import derived
 from db import SessionLocal
 from models import ProductV2, RawFeedArchive, Source, SourceRun, Variant, VariantSnapshot
 
@@ -495,7 +496,7 @@ def snapshot() -> dict:
     mode = "live" if items else "failed"
     print(f"Collection finished: mode={mode} items={items} sources_not_complete={len(failures)}/{len(results)}")
     return {"mode": mode, "items": items, "date": str(_now().date()),
-            "sources": results, "failures": failures}
+            "sources": results, "failures": failures, "derived_refreshed": derived.refresh()}
 
 
 if __name__ == "__main__":

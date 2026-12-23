@@ -77,6 +77,7 @@ def test_collect(monkeypatch, capsys, status, code, db):
     monkeypatch.setattr(scraper, "snapshot", lambda: {
         "mode": "live" if row["items"] else "failed", "items": row["items"],
         "sources": [row], "failures": [] if status == "success" else [row],
+        "derived_refreshed": True,
     })
     assert cli.main(["collect"]) == code
     report = json.loads(capsys.readouterr().out)

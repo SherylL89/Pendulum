@@ -127,6 +127,44 @@ active source has never completed successfully or last succeeded more than
 completion timestamp (null for no success). The API starts no scheduler.
 IMAP and weekly trends remain manual until separately scheduled.
 
+## Signals and derived views
+
+Migration `0006_signals` derives three views from complete collection runs. Partial and
+failed runs never create a change, they only widen the interval in which it happened.
+
+| View | Contents |
+|---|---|
+| `availability_transitions` | Restocks, sellouts and delistings per variant, with the uncertainty interval |
+| `demand_signals` | Signal type and confidence per product and day, looking back 14 days |
+| `daily_source_category_agg` | Product counts, average price, markdown share, new and delisted products |
+
+They are observed availability changes and demand inferred from them, not units sold.
+
+| Confidence | Rule |
+|---|---|
+| High | At least two sizes sold out, then at least two of those restocked, all without markdown |
+| Medium | At least two sizes sold out without markdown |
+| Low | One size, a restock without a preceding broad sellout, or any markdown |
+
+On PostgreSQL these are materialized views. Collection and enrichment refresh them through
+`refresh_derived_views()`, and a failed refresh makes `python -m cli collect` exit 1.
+On SQLite they are plain views. Restricted roles need these grants, plus `SELECT` on
+`watchlists` and `watchlist_sources` for the API:
+
+```sql
+GRANT SELECT ON availability_transitions, demand_signals, daily_source_category_agg TO <api_role>;
+GRANT EXECUTE ON FUNCTION refresh_derived_views() TO <collector_role>;
+```
+
+`GET /signals` (filters: `confidence`, `signal_type`, `brand`, `category`; `sort=date|confidence`)
+and `GET /signals/{product_id}` cover only sources on the tenant's active watchlists. There is
+no screen for managing watchlists yet, so add them in SQL as the schema owner:
+
+```sql
+INSERT INTO watchlists (tenant_id) VALUES (<tenant_id>) RETURNING id;
+INSERT INTO watchlist_sources (watchlist_id, source_id) VALUES (<watchlist_id>, <source_id>);
+```
+
 ## Repo layout
 
 ```
