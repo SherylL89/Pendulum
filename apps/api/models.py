@@ -114,7 +114,8 @@ class Collection(TenantOwned, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    product_ids: Mapped[list] = mapped_column(JSON, default=list)
+    product_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # products (v2)
+    v1_product_ids: Mapped[list | None] = mapped_column(JSON)         # v1_products, from before v2; not shown
     shared_with: Mapped[list] = mapped_column(JSON, default=list)     # user ids
 
 
@@ -254,7 +255,7 @@ class VariantSnapshot(Base):
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     variant_id: Mapped[int] = mapped_column(ForeignKey("variants.id"))
-    run_id: Mapped[int] = mapped_column(ForeignKey("source_runs.id"))
+    run_id: Mapped[int] = mapped_column(ForeignKey("source_runs.id"), index=True)
     observed_on: Mapped[date]
     available: Mapped[bool]
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2))   # in sources.currency

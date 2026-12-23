@@ -1,4 +1,5 @@
-"""Seed the database with realistic sample data for every screen."""
+"""Seed the v1 tables with sample data. The dashboard, products and signals read v2 tables,
+which only `python -m cli collect` fills."""
 
 import random
 from datetime import datetime, timedelta
@@ -102,10 +103,10 @@ def run(reset: bool = False):
 
     db.add_all([
         Collection(name="Bags", owner_id=admin.id,
-                   product_ids=[p.id for p in products if "Bag" in p.category][:22],
+                   v1_product_ids=[p.id for p in products if "Bag" in p.category][:22],
                    shared_with=[members[0].id]),
         Collection(name="Shoes", owner_id=admin.id,
-                   product_ids=[p.id for p in products if "Shoes" in p.category][:5]),
+                   v1_product_ids=[p.id for p in products if "Shoes" in p.category][:5]),
     ])
 
     now = datetime.utcnow()

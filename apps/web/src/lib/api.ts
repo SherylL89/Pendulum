@@ -28,9 +28,15 @@ export function post<T>(path: string, body?: unknown): Promise<T | null> {
   return api<T>(path, json(body)).catch(() => null);
 }
 
+/** A collected product. Prices are in `currency` and null when no complete collection saw it. */
 export type ProductT = {
-  id: number; name: string; brand: string; retailer: string; category: string;
-  price: number; change_pct: number; sales_rank: number; review_rank: number;
-  launch_date: string; attrs: Record<string, unknown>; image_hue: number;
-  image_url?: string;
+  id: number; name: string; brand: string; source: string; currency: string | null;
+  category: string; subcategory: string | null; material: string | null; color: string | null;
+  print: string | null; image_url: string; published_on: string | null; first_seen_on: string;
+  price: number | null; price_max: number | null; discount_pct: number;
+  change_pct: number | null; change_since: string | null;
+  variants: number; available: number; observed_on: string | null; listed: boolean;
+  signal: { signal_type: "demand" | "sellout"; confidence: "high" | "medium" | "low"; observed_on: string } | null;
 };
+
+export type Tracking = { sources: number; complete_days: number };

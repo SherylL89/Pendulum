@@ -7,11 +7,11 @@ import { api, json } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/useApi";
 
-const CATEGORIES: Record<string, string[]> = {
-  Man: ["Tops", "Pants", "Jeans", "Cardigans & Sweaters"],
-  Woman: ["Dresses", "Tops", "Shirts & Blouses", "Pants", "Jeans", "Cardigans & Sweaters", "Accessories - Bags", "Accessories - Jewelry"],
-  Kid: ["Dresses", "Tops", "Shirts & Blouses", "Pants", "Jeans"],
-};
+// The categories products are normalized to (CATEGORIES in apps/api/enrich.py).
+const CATEGORIES = [
+  "Dresses", "Tops", "Knitwear", "Outerwear", "Pants", "Jeans", "Skirts", "Shorts", "Jumpsuits",
+  "Suits & Sets", "Swimwear", "Activewear", "Lingerie & Sleepwear", "Shoes", "Bags", "Jewelry", "Accessories",
+];
 
 const STEPS = ["Company", "Competitors", "Categories", "What’s next"];
 type Setup = { company: string; urls: string[]; categories: string[]; step: number };
@@ -31,7 +31,7 @@ function SetupForm({ initial }: { initial: Setup }) {
   const [step, setStep] = useState(initial.step === 5 ? 1 : initial.step);
   const [company, setCompany] = useState(initial.company);
   const [stores, setStores] = useState(initial.urls.join("\n"));
-  const [categories, setCategories] = useState(initial.categories);
+  const [categories, setCategories] = useState(initial.categories.filter(c => CATEGORIES.includes(c)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -87,20 +87,16 @@ function SetupForm({ initial }: { initial: Setup }) {
           </>}
           {step === 3 && <>
             <p>Choose up to three categories for your dashboard.</p>
-            <div className="grid sm:grid-cols-3 gap-5">
-              {Object.entries(CATEGORIES).map(([group, items]) => <fieldset key={group} className="space-y-2">
-                <legend className="font-bold">{group}</legend>
-                {items.map(item => {
-                  const id = `${group} - ${item}`;
-                  const checked = categories.includes(id);
-                  return <label key={id} className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={checked} disabled={!checked && categories.length >= 3}
-                      className="accent-accent" onChange={() => setCategories(checked
-                        ? categories.filter(c => c !== id) : [...categories, id])} />
-                    {item}
-                  </label>;
-                })}
-              </fieldset>)}
+            <div className="grid sm:grid-cols-3 gap-3">
+              {CATEGORIES.map(item => {
+                const checked = categories.includes(item);
+                return <label key={item} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={checked} disabled={!checked && categories.length >= 3}
+                    className="accent-accent" onChange={() => setCategories(checked
+                      ? categories.filter(c => c !== item) : [...categories, item])} />
+                  {item}
+                </label>;
+              })}
             </div>
           </>}
           {step === 4 && <>

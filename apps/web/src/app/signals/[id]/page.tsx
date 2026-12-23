@@ -6,7 +6,7 @@ import Swatch from "@/components/Swatch";
 import { formatDate, formatSummary, TYPE_LABEL, type SignalHistory } from "@/lib/signals";
 import { useApi } from "@/lib/useApi";
 
-/** Detail of a collected (v2) product. /product/[id] still reads the v1 tables, whose IDs differ. */
+/** Every signal of one product. /product/[id] shows its prices and variants. */
 export default function SignalProduct({ params }: { params: { id: string } }) {
   const { data: p, failed } = useApi<SignalHistory>(`/signals/${params.id}`);
 
@@ -23,6 +23,7 @@ export default function SignalProduct({ params }: { params: { id: string } }) {
               <h1 className="font-display text-4xl font-bold">{p.name}</h1>
               <p className="mt-2 text-ink/60">{[p.brand, p.category].filter(Boolean).join(", ")}</p>
               <p className="text-sm text-ink/60">Observed at {p.source.replace(/^https?:\/\//, "")}</p>
+              <Link href={`/product/${p.product_id}`} className="mt-2 inline-block text-sm text-accentDark font-medium hover:underline">View prices and variants</Link>
             </div>
           </div>
 

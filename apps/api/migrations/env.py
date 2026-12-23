@@ -15,7 +15,7 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 # Created by embeddings.ensure_schema(), possibly in a separate vector database.
-UNMANAGED_TABLES = {"product_embeddings"}
+UNMANAGED_TABLES = {"product_embeddings", "product_v2_embeddings"}
 
 
 def include_name(name, type_, parent_names):

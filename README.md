@@ -1,6 +1,6 @@
 # Pendulum — Smart Fashion Planning
 
-Trend forecasting tool for fashion teams: track competitor products, prices and promotions, analyze consumer feedback, and generate AI-powered trend reports and design directions.
+Trend forecasting tool for fashion teams: track competitor products, prices, promotions and availability, and generate AI-powered trend reports and design directions.
 
 Recreated from the original Figma wireframes with a modern full-stack + AI architecture.
 
@@ -11,9 +11,11 @@ Recreated from the original Figma wireframes with a modern full-stack + AI archi
 | Frontend | Next.js 14, TypeScript, Tailwind CSS, Recharts |
 | Backend | FastAPI, SQLAlchemy, Pydantic |
 | Database | SQLite (dev default) / Postgres + pgvector (docker) |
-| AI | Anthropic Claude API (sentiment, image tagging, trend reports) |
+| AI | Anthropic Claude API (product normalization, image tagging, trend reports) |
 
 ## Quick start (no Docker)
+
+Needs Python 3.12 and Node 20. Without `DATABASE_URL` the API uses SQLite (`apps/api/pendulum.db`).
 
 ```bash
 # 1. Backend
@@ -21,8 +23,9 @@ cd apps/api
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 export JWT_SECRET="$(openssl rand -hex 32)"
-alembic upgrade head      # creates/updates the schema (pendulum.db by default)
-python seed.py            # adds sample data
+export SCRAPE_SOURCES='[{"url":"https://brand.com/products.json","currency":"USD"}]'
+alembic upgrade head      # creates or updates the schema
+python -m cli collect     # registers the stores and records today's products and prices
 uvicorn main:app --reload # http://localhost:8000 (docs at /docs)
 
 # 2. Frontend (new terminal)
@@ -31,23 +34,47 @@ npm install
 npm run dev               # http://localhost:3000
 ```
 
-The web client must send the bearer header described below to access protected data.
+Replace `brand.com` with a Shopify store whose `/products.json` is public and that you are allowed
+to collect. Then open http://localhost:3000/register, create an account and enter the same store
+in the Competitors step. Collect first: setup only accepts stores that a collection has registered.
+
+The dashboard shows only collected data, so it starts with one day. Price changes, availability
+changes and demand signals need at least two daily runs.
 
 ## Quick start (Docker)
 
 ```bash
-cp .env.example .env      # set JWT_SECRET using openssl rand -hex 32
-docker compose up --build # web :3000, api :8000, postgres :5432
+cp .env.example .env      # set JWT_SECRET (openssl rand -hex 32) and SCRAPE_SOURCES
+docker compose up --build -d # web :3000, api :8000, postgres :5432
+docker compose exec api python -m cli collect
 ```
+
+The API container applies migrations on start. Then register as above.
+
+## Environment variables
+
+The API and CLI read the process environment. Only Docker Compose loads `.env`.
+
+| Variable | Needed | Purpose |
+|---|---|---|
+| `DATABASE_URL` | Production | PostgreSQL 16 connection string. Defaults to local SQLite; Compose sets it |
+| `JWT_SECRET` | Always | Signs sessions and unsubscribe links. At least 32 random bytes, the same on every process |
+| `ALLOWED_ORIGINS` | Production | Comma-separated web origins. Defaults to `http://localhost:3000` |
+| `NEXT_PUBLIC_API_URL` | Production | API address for the web app, read at build time. Defaults to `http://localhost:8000` |
+| `SCRAPE_SOURCES` | Collection | JSON list of Shopify feeds to collect |
+| `ANTHROPIC_API_KEY` | Optional | Claude features. Without it, products are normalized by keyword rules |
+| `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_API_URL` | Digests only | Email delivery, see [Daily and weekly digests](#daily-and-weekly-digests) |
+| `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Optional | Port defaults to 587. Set the user and password if your server requires a login |
+
+`.env.example` lists the rest.
 
 ## AI & data features
 
-Most features degrade gracefully without keys. Prices and review sentiment are never
-synthesized: a failed scrape is logged and writes nothing, and missing sentiment is empty.
+Most features degrade gracefully without keys. Prices are never synthesized: a failed
+collection is logged and leaves the previous prices in place.
 
 | Feature | Powered by | Env vars |
 |---|---|---|
-| Feedback sentiment (cached per product) | Claude | `ANTHROPIC_API_KEY` |
 | Image tagging (Find Similar upload) | Claude vision | `ANTHROPIC_API_KEY` |
 | Trend agent (gather → draft → verify → publish, retries) | Claude | `ANTHROPIC_API_KEY` |
 | Vector similarity search | pgvector + Voyage/OpenAI embeddings | `VECTOR_DATABASE_URL`, `VOYAGE_API_KEY` |
@@ -58,7 +85,7 @@ synthesized: a failed scrape is logged and writes nothing, and missing sentiment
 
 See `.env.example` for the full list. Recommended production setup: AWS RDS for
 `DATABASE_URL`, Supabase for `VECTOR_DATABASE_URL` (run `POST /admin/backfill-embeddings`
-once after connecting), Cloudflare R2 for images.
+after connecting, and again to include newly collected products), Cloudflare R2 for images.
 
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
 (IMAP fetch), `POST /admin/backfill-embeddings`, `POST /admin/enrich`.
@@ -76,7 +103,7 @@ secret invalidates all sessions.
 
 1. POST JSON with `email` and `password` to `/auth/register`. Passwords must have at
    least 12 characters after trimming and fit in 72 UTF-8 bytes. Signups create a new
-   tenant with a member account. Existing seed and invited users have no password and
+   tenant with a member account. Seeded and invited users have no password and
    cannot log in until an operator provisions a bcrypt hash.
 2. POST the same JSON to `/auth/login`. Copy the response's `Authorization` header
    unchanged into subsequent requests. The bearer JWT expires after seven days.
@@ -98,14 +125,34 @@ one database owner for migrations and runtime, which bypasses PostgreSQL row sec
 Give collectors a separate role with access only to shared market tables.
 Unless `VECTOR_DATABASE_URL` points elsewhere, also create the similarity table once as the
 owner, with `python -c "import embeddings; embeddings.ensure_schema()"`, and grant the API role
-`SELECT, INSERT, UPDATE` on `product_embeddings`. Without it `/products/{id}/similar` returns 500.
+`SELECT, INSERT, UPDATE` on `product_v2_embeddings`. Without the table, `/products/{id}/similar`
+returns products from the same category instead.
 
-**Seeding is safe:** `python seed.py` refuses to touch a non-empty database; use
-`--reset` only when you intend to wipe scraped history.
+**Sample data:** `python seed.py` fills only the v1 tables, so it adds newsletters and trend
+reports but nothing to the dashboard. `--reset` deletes all v1 data first, including users.
+
+**Upgrading from v1:** v1 products, prices and reviews stay in the `v1_*` tables but are no longer
+shown. Collections keep their names and start empty, because v1 products have no v2 equivalent.
+Their old contents are kept in `collections.v1_product_ids`.
 
 ## Daily collection and missed-run alerts
 
-Create two independent managed cron jobs using the API image near PostgreSQL.
+To collect by hand, run `python -m cli collect` from `apps/api`, or
+`docker compose exec api python -m cli collect`. It collects every store in `SCRAPE_SOURCES`,
+normalizes the products and refreshes the signals.
+
+On a single server, add the schedule with `crontab -e`. This assumes the server clock is UTC, the
+repo is in `/srv/pendulum`, and `/etc/pendulum.env` holds lines such as `export JWT_SECRET='...'`:
+
+```cron
+0 6 * * *  cd /srv/pendulum/apps/api && . /etc/pendulum.env && .venv/bin/python -m cli collect >> /var/log/pendulum.log 2>&1
+15 * * * * cd /srv/pendulum/apps/api && . /etc/pendulum.env && .venv/bin/python -m cli freshness >> /var/log/pendulum.log 2>&1
+0 8 * * *  cd /srv/pendulum/apps/api && . /etc/pendulum.env && .venv/bin/python -m cli digest-daily >> /var/log/pendulum.log 2>&1
+0 9 * * 1  cd /srv/pendulum/apps/api && . /etc/pendulum.env && .venv/bin/python -m cli digest-weekly >> /var/log/pendulum.log 2>&1
+```
+
+Leave out the digest lines if you have no SMTP server. Plain cron does not report failed runs, so
+in production prefer managed cron with alerts: create two independent managed cron jobs using the API image near PostgreSQL.
 Override the image command with the commands below, running from `/app`
 (`apps/api` locally). Apply `alembic upgrade head` before the first run.
 Inject the API's `DATABASE_URL` into both jobs and set `SCRAPE_SOURCES` on
@@ -160,20 +207,15 @@ GRANT EXECUTE ON FUNCTION refresh_derived_views() TO <collector_role>;
 ```
 
 `GET /signals` (filters: `confidence`, `signal_type`, `brand`, `category`; `sort=date|confidence`)
-and `GET /signals/{product_id}` cover only sources on the tenant's active watchlists. There is
-no screen for managing watchlists yet, so add them in SQL as the schema owner:
-
-```sql
-INSERT INTO watchlists (tenant_id) VALUES (<tenant_id>) RETURNING id;
-INSERT INTO watchlist_sources (watchlist_id, source_id) VALUES (<watchlist_id>, <source_id>);
-```
+and `GET /signals/{product_id}` cover only sources on the tenant's active watchlists. Stores
+entered during setup form that watchlist. The dashboard, product lists and digests use it too.
 
 ## Repo layout
 
 ```
 apps/
   web/   Next.js frontend
-  api/   FastAPI backend + seed data
+  api/   FastAPI backend, collection CLI and migrations
 infra/   (reserved) deploy configs
 ```
 
@@ -184,7 +226,7 @@ git remote add origin https://github.com/<you>/pendulum.git
 git push -u origin main
 ```
 
-### Daily and weekly digests
+## Daily and weekly digests
 
 Run `alembic upgrade head` before starting the API or cron. Configure the API and
 cron with the same `JWT_SECRET`, an HTTPS `PUBLIC_API_URL` pointing to the API,
@@ -209,14 +251,12 @@ and watchlist data and users, plus `GRANT EXECUTE ON FUNCTION digest_tenant_ids(
 TO digest_cron`. The function lists tenant IDs only. Each tenant's users and
 watchlists are read in a separate RLS-scoped session.
 
-Populate `watchlists(tenant_id, active)` and `watchlist_sources(watchlist_id,
-source_id)` with shared source IDs during onboarding. Highlights use the union
-of active lists and active sources. An empty watchlist stays empty. The daily
+Setup in the web app creates the watchlist. Highlights use the union of
+active lists and active sources. An empty watchlist stays empty. The daily
 summary uses today's complete UTC runs and yesterday's complete runs for
 comparisons. First sightings do not imply product launches. Weekly summaries
 compare the first and last observations of each source and category across
-seven UTC dates, keeping currencies separate. Until the Phase 5 derived
-relations are installed, the queries derive metrics from complete snapshots.
+seven UTC dates, keeping currencies separate.
 
 For a bearer-authenticated preview, call `GET /digest/preview?cadence=daily` or
 `GET /digest/preview?cadence=weekly` (default). Members and admins can call

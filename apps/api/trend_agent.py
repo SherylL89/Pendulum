@@ -11,31 +11,32 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 
 import ai
+from analytics import category_trends
+from catalog import Listing
 from db import SessionLocal
-from models import Newsletter, PricePoint, Product, TrendReport
+from models import Newsletter, ProductV2, TrendReport
+from signals import _watched
 
 MAX_RETRIES = 2
 
 
 def gather(db) -> dict:
-    """Step 1: pull grounded aggregates the drafter is allowed to cite."""
-    week_ago = str((datetime.utcnow() - timedelta(days=7)).date())
-    by_cat = db.execute(
-        select(Product.category, func.count(Product.id), func.avg(Product.change_pct))
-        .group_by(Product.category)
-    ).all()
-    promos = db.scalar(
-        select(func.count(PricePoint.id)).where(PricePoint.promo != "", PricePoint.date >= week_ago)
-    )
-    movers = db.scalars(select(Product).order_by(Product.change_pct.desc()).limit(5)).all()
+    """Step 1: pull grounded aggregates the drafter is allowed to cite. They cover the
+    sources the tenant watches, over the last week of complete collections."""
+    listing = Listing(db, _watched(db.info["tenant_id"]))
+    facts = listing.facts.c
+    movers = listing.query.where(facts.price_now != facts.price_then).order_by(
+        func.abs(1.0 * facts.price_now / facts.price_then - 1).desc(), ProductV2.id).limit(5)
     nl_kinds = Counter(k for (k,) in db.execute(
         select(Newsletter.kind).where(Newsletter.received_at >= datetime.utcnow() - timedelta(days=14))
     ).all())
     return {
         "week_of": str(datetime.utcnow().date()),
-        "categories": [{"category": c, "items": n, "avg_change_pct": round(a or 0, 2)} for c, n, a in by_cat],
-        "promos_last_7d": promos,
-        "top_movers": [{"name": p.name, "brand": p.brand, "change_pct": p.change_pct} for p in movers],
+        "categories": category_trends(db, listing.period),
+        "products_on_sale": db.scalar(select(func.count()).select_from(listing.facts)
+                                      .where(facts.discount_pct > 0)),
+        "largest_price_changes": [{"name": p["name"], "brand": p["brand"], "price_change_pct": p["change_pct"]}
+                                  for p in listing.cards(movers)],
         "newsletter_mix_14d": dict(nl_kinds),
     }
 

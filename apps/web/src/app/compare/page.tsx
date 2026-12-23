@@ -5,6 +5,8 @@ import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { type ProductT } from "@/lib/api";
+import { formatDate } from "@/lib/signals";
+import { Price, PriceChange } from "@/components/Price";
 import Swatch from "@/components/Swatch";
 
 function CompareInner() {
@@ -17,16 +19,13 @@ function CompareInner() {
   const rows: [string, (p: ProductT) => React.ReactNode][] = [
     ["Brand", (p) => p.brand],
     ["Category", (p) => p.category],
-    ["Price", (p) => `$${p.price.toLocaleString()}`],
-    ["Change", (p) => (
-      <span className={p.change_pct >= 0 ? "delta-up" : "delta-down"}>
-        {p.change_pct >= 0 ? "↑" : "↓"} {Math.abs(p.change_pct)}%
-      </span>
-    )],
-    ["Sales rank", (p) => `#${p.sales_rank}`],
-    ["Review rank", (p) => `#${p.review_rank}`],
-    ["Material", (p) => String(p.attrs?.material ?? "—")],
-    ["Launch", (p) => p.launch_date],
+    ["Price", (p) => <Price product={p} />],
+    ["Price change", (p) => <PriceChange product={p} />],
+    ["Markdown", (p) => (p.discount_pct > 0 ? `Up to ${Math.round(p.discount_pct)}% off` : "None")],
+    ["In stock", (p) => `${p.available} of ${p.variants} variants`],
+    ["Material", (p) => p.material ?? "Unknown"],
+    ["Color", (p) => p.color ?? "Unknown"],
+    ["Published", (p) => (p.published_on ? formatDate(p.published_on) : "Unknown")],
   ];
 
   return (
@@ -47,7 +46,7 @@ function CompareInner() {
                 <th className="p-4 text-left w-36" />
                 {products.map((p) => (
                   <th key={p.id} className="p-4 text-left font-normal">
-                    <Swatch hue={p.image_hue} src={p.image_url} className="aspect-[4/5] w-36 mb-2" />
+                    <Swatch hue={(p.id * 47) % 360} src={p.image_url} className="aspect-[4/5] w-36 mb-2" />
                     <div className="font-semibold">{p.name}</div>
                   </th>
                 ))}

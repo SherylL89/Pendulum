@@ -27,7 +27,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       FROM_EMAIL: ${FROM_EMAIL:-}
-      SEED_ON_START: "1"
+      SCRAPE_SOURCES: ${SCRAPE_SOURCES:-[]}
+      SEED_ON_START: ${SEED_ON_START:-0}
     ports: ["8000:8000"]
     depends_on:
       db: { condition: service_healthy }

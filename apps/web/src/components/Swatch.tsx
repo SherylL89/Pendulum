@@ -1,4 +1,4 @@
-/** Product visual: real image when ingestion has stored one (R2), hue swatch otherwise. */
+/** Product visual: the store's image, or a swatch when it has none. */
 export default function Swatch({ hue, src, className = "" }: { hue: number; src?: string; className?: string }) {
   if (src) {
     // eslint-disable-next-line @next/next/no-img-element
