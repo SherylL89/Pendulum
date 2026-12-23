@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { API_BASE } from "@/lib/api";
+import { api } from "@/lib/api";
 import Swatch from "@/components/Swatch";
 
 // Brand-led palette: indigo first, then complementary tones for multi-series charts.
@@ -41,8 +41,8 @@ export default function DashboardAnalytics({ category }: { category?: string }) 
 
   useEffect(() => {
     const q = category ? `?category=${encodeURIComponent(category)}` : "";
-    fetch(`${API_BASE}/dashboard/analytics${q}`)
-      .then((r) => r.json())
+    setErr(false);
+    api<Analytics>(`/dashboard/analytics${q}`)
       .then(setD)
       .catch(() => setErr(true));
   }, [category]);

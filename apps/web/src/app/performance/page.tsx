@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, post, type ProductT } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import { useState } from "react";
+import { post, type ProductT } from "@/lib/api";
 import ProductCard from "@/components/ProductCard";
 
 const SORTS = [
@@ -20,18 +21,16 @@ export default function Performance() {
   const [material, setMaterial] = useState("");
   const [priceMax, setPriceMax] = useState("");
   const [showFilters, setShowFilters] = useState(false);
-  const [products, setProducts] = useState<ProductT[]>([]);
+
   const [toast, setToast] = useState("");
 
-  useEffect(() => {
-    const q = new URLSearchParams();
-    if (category) q.set("category", category);
-    if (color) q.set("color", color);
-    if (material) q.set("material", material);
-    if (priceMax) q.set("price_max", priceMax);
-    q.set("sort", sort);
-    api<ProductT[]>(`/products?${q}`, "products").then(setProducts);
-  }, [sort, category, color, material, priceMax]);
+  const q = new URLSearchParams();
+  if (category) q.set("category", category);
+  if (color) q.set("color", color);
+  if (material) q.set("material", material);
+  if (priceMax) q.set("price_max", priceMax);
+  q.set("sort", sort);
+  const { data: products = [], failed } = useApi<ProductT[]>(`/products?${q}`);
 
   const categories = Array.from(new Set(products.map((p) => p.category)));
 
@@ -102,6 +101,7 @@ export default function Performance() {
         </div>
       )}
 
+      {failed && <p role="alert">Unable to load data.</p>}
       <div className="grid grid-cols-3 gap-4">
         {products.map((p) => (
           <ProductCard key={p.id} product={p} onCollect={() => collect(p)} />

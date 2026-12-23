@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { API_BASE } from "@/lib/api";
+import { api } from "@/lib/api";
 import Logo from "./Logo";
 
 const NAV = [
@@ -12,7 +12,6 @@ const NAV = [
   { href: "/collections", label: "Collection" },
   { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
-  { href: "/find-similar", label: "Find Similar" },
   { href: "/team", label: "Team" },
 ];
 
@@ -20,8 +19,7 @@ export default function Sidebar() {
   const path = usePathname();
   const [unread, setUnread] = useState(0);
   useEffect(() => {
-    fetch(`${API_BASE}/newsletters/unread-count`)
-      .then((r) => r.json())
+    api<{ count: number }>("/newsletters/unread-count")
       .then((d) => setUnread(d.count))
       .catch(() => setUnread(0));
   }, [path]);

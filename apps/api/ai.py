@@ -37,23 +37,12 @@ def _ask_json(prompt: str, system: str = "Reply with valid JSON only.") -> dict 
         return None
 
 
-FALLBACK_SENTIMENT = {
-    "aspects": [
-        {"aspect": "Size", "positive": 62, "negative": 38, "keywords": ["true to size", "runs small", "compact"]},
-        {"aspect": "Style", "positive": 81, "negative": 19, "keywords": ["elegant", "versatile", "timeless"]},
-        {"aspect": "Quality", "positive": 74, "negative": 26, "keywords": ["leather", "stitching", "hardware"]},
-    ],
-    "top_terms": [
-        {"term": "leather", "weight": 36}, {"term": "elegant", "weight": 28},
-        {"term": "compact", "weight": 22}, {"term": "gift", "weight": 18},
-        {"term": "pricey", "weight": 15}, {"term": "classic", "weight": 12},
-    ],
-    "source": "fallback",
-}
-
-
 def analyze_feedback(reviews: list[str]) -> dict:
-    """Aspect-level sentiment from review texts."""
+    """Aspect-level sentiment from review texts. Empty (source None) when there are no
+    reviews or the analysis is unavailable — never sample percentages."""
+    empty = {"aspects": [], "top_terms": [], "source": None}
+    if not reviews:
+        return empty
     result = _ask_json(
         "Analyze these fashion product reviews. Return JSON: "
         '{"aspects":[{"aspect":"Size|Style|Quality","positive":<pct>,"negative":<pct>,"keywords":[...]}],'
@@ -62,7 +51,7 @@ def analyze_feedback(reviews: list[str]) -> dict:
     if result:
         result["source"] = "claude"
         return result
-    return FALLBACK_SENTIMENT
+    return empty
 
 
 FALLBACK_TAGS = {

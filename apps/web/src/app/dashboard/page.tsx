@@ -14,7 +14,9 @@ type Dash = {
 };
 
 export default async function Dashboard() {
-  const d = await api<Dash>("/dashboard", "dashboard");
+  const d = await api<Dash>("/dashboard").catch(() => null);
+  if (!d) return <p role="alert">Unable to load data.</p>;
+
   return (
     <div className="space-y-6">
       <header className="flex items-end justify-between">

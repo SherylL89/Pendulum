@@ -17,6 +17,7 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-pendulum}:${POSTGRES_PASSWORD:-pendulum}@db:5432/${POSTGRES_DB:-pendulum}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ADMIN_SECRET: ${ADMIN_SECRET:-}
       SEED_ON_START: "1"
     ports: ["8000:8000"]
     depends_on:
