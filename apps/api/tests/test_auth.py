@@ -9,7 +9,7 @@ import jwt
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
 
 class AuthTest(unittest.TestCase):
@@ -24,10 +24,18 @@ class AuthTest(unittest.TestCase):
         })
         env.start()
         cls.addClassCleanup(env.stop)
-        from db import engine
-        assert engine.url.database == f"{tmp.name}/test.db"
-        cls.engine = engine
-        cls.addClassCleanup(engine.dispose)
+        # Other suites import the collector (and db) during pytest collection.
+        # Bind auth to its own database even when those imports came first.
+        import auth
+        import db
+        cls.engine = create_engine(os.environ["DATABASE_URL"], connect_args={"check_same_thread": False})
+        cls.addClassCleanup(cls.engine.dispose)
+        cls.addClassCleanup(db._sessions.configure, bind=db.engine)
+        db._sessions.configure(bind=cls.engine)
+        for module in (db, auth):
+            override = patch.object(module, "engine", cls.engine)
+            override.start()
+            cls.addClassCleanup(override.stop)
         command.upgrade(Config("alembic.ini"), "head")
         from main import app
         cls.a, cls.b = TestClient(app), TestClient(app)

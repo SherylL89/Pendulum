@@ -81,12 +81,14 @@ secret invalidates all sessions.
 2. POST the same JSON to `/auth/login`. Copy the response's `Authorization` header
    unchanged into subsequent requests. The bearer JWT expires after seven days.
    Both endpoints return only the profile in JSON. Use HTTPS and redact authorization headers.
-3. GET `/auth/me` to check the current profile. Only signup, login, GET `/health`,
+3. GET `/auth/me` to check the current profile. Only signup, login, digest opt-out, GET `/health`,
    `/docs` and `/openapi.json` are public. Viewers can read, members can also write.
    Reserve `admin` for trusted operators because `/admin/*` changes shared market
    data. Assign roles directly in the database. Role changes apply on the next request.
 
 Run `alembic upgrade head` as the schema owner before deploying. Legacy private rows
+belong to tenant 1. `POST /newsletters/poll` works only for the tenant in
+`INBOX_TENANT_ID`. Market products and prices remain shared.
 
 For production PostgreSQL, run the API under a separate non-owner role without
 superuser or BYPASSRLS privileges. Grant only required table operations and sequence
@@ -120,8 +122,7 @@ stderr. Exit 0 means success.
 
 The watchdog exits 1 if there are no active sources, the query fails, or any
 active source has never completed successfully or last succeeded more than
-26 hours ago. External HTTP monitors can instead poll `GET /health/freshness`
-with `X-Admin-Secret`. Alert on HTTP errors, an empty array, or any
+26 hours ago. `GET /health/freshness` reports the same to `admin` sessions. Alert on HTTP errors, an empty array, or any
 `overdue: true`. Each entry includes the canonical `source` URL and `last_run`
 completion timestamp (null for no success). The API starts no scheduler.
 IMAP and weekly trends remain manual until separately scheduled.
@@ -141,3 +142,42 @@ infra/   (reserved) deploy configs
 git remote add origin https://github.com/<you>/pendulum.git
 git push -u origin main
 ```
+
+### Daily and weekly digests
+
+Run `alembic upgrade head` before starting the API or cron. Configure the API and
+cron with the same `JWT_SECRET`, an HTTPS `PUBLIC_API_URL` pointing to the API,
+`FROM_EMAIL`, `SMTP_HOST`, and optionally `SMTP_USER` and `SMTP_PASSWORD`.
+Port 587 uses STARTTLS. Set `SMTP_PORT=465` for implicit TLS. The signed unsubscribe
+link opens a confirmation form. Submitting it disables both scheduled emails for
+that user. Rotating the signing key invalidates existing links.
+
+Schedule these commands from `apps/api` after the day's UTC collection and
+enrichment. Run the second command once a week, for example on Monday.
+
+```sh
+python -m cli digest-daily
+python -m cli digest-weekly
+```
+
+Each invocation sends once to every password-enabled user who has not opted
+out. There is no separate tenant status in this schema. Check the JSON counts
+and nonzero exit status for failures. Re-running sends again to successful
+recipients. For a non-owner PostgreSQL cron role, grant read access to market
+and watchlist data and users, plus `GRANT EXECUTE ON FUNCTION digest_tenant_ids()
+TO digest_cron`. The function lists tenant IDs only. Each tenant's users and
+watchlists are read in a separate RLS-scoped session.
+
+Populate `watchlists(tenant_id, active)` and `watchlist_sources(watchlist_id,
+source_id)` with shared source IDs during onboarding. Highlights use the union
+of active lists and active sources. An empty watchlist stays empty. The daily
+summary uses today's complete UTC runs and yesterday's complete runs for
+comparisons. First sightings do not imply product launches. Weekly summaries
+compare the first and last observations of each source and category across
+seven UTC dates, keeping currencies separate. Until the Phase 5 derived
+relations are installed, the queries derive metrics from complete snapshots.
+
+For a bearer-authenticated preview, call `GET /digest/preview?cadence=daily` or
+`GET /digest/preview?cadence=weekly` (default). Members and admins can call
+`POST /digest/send-test` with the same query parameter. Tests always go to
+the current account, even if scheduled mail is disabled.

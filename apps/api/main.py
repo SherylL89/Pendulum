@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 
+import jwt
+from fastapi.responses import HTMLResponse
 from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
@@ -14,13 +16,15 @@ from sqlalchemy.orm import Session
 import ai
 import analytics
 import auth
+import digest
+import digest_email
 import embeddings
 import enrich
 import newsletter_ingest
 import pdf_export
 import scraper
 import trend_agent
-from db import engine, get_db
+from db import SessionLocal, engine, get_db
 from freshness import source_freshness
 from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
 
@@ -452,3 +456,42 @@ def invite(body: InviteIn, db: Session = Depends(get_db)):
     except IntegrityError:
         raise HTTPException(409, "Email unavailable") from None
     return {"id": u.id, "email": u.email}
+
+
+@app.get("/digest/preview")
+def preview_digest(cadence: digest.Cadence = "weekly", db: Session = Depends(get_db),
+                   tenant_id: int = Depends(auth.current_tenant)):
+    return digest.generate(db, tenant_id, cadence)
+
+
+@app.post("/digest/send-test")
+def send_test_digest(cadence: digest.Cadence = "weekly", db: Session = Depends(get_db),
+                     user: auth.Profile = Depends(auth.current_user)):
+    report = digest.generate(db, user.tenant_id, cadence)
+    try:
+        digest_email.send(report, user.tenant_id, user.id, user.email)
+    except (KeyError, ValueError, OSError):
+        raise HTTPException(503, "Digest delivery unavailable") from None
+    return {"sent": True}
+
+
+@app.get("/digest/unsubscribe", response_class=HTMLResponse)
+def confirm_unsubscribe(token: str):
+    # Mail scanners may follow GET links. Require a deliberate POST to opt out.
+    return HTMLResponse('<form method="post"><button>Unsubscribe from Pendulum digests</button></form>',
+                        headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+
+
+@app.post("/digest/unsubscribe", response_class=HTMLResponse)
+def unsubscribe(token: str):
+    try:
+        claims = jwt.decode(token, auth.signing_key(), algorithms=["HS256"], audience="unsubscribe",
+                            options={"require": ["tid", "uid"]})
+    except jwt.InvalidTokenError:
+        raise HTTPException(400, "Invalid unsubscribe link") from None
+    with SessionLocal(tenant_id=claims["tid"]) as db:
+        user = db.get(User, claims["uid"])
+        if user:
+            user.digest_unsubscribed = True
+            db.commit()
+    return "You have unsubscribed from Pendulum digests."
