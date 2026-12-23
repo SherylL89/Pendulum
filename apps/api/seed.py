@@ -3,8 +3,8 @@
 import random
 from datetime import datetime, timedelta
 
-from db import Base, SessionLocal, engine
-from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
+from db import SessionLocal
+from models import Collection, Newsletter, Preference, PricePoint, Product, Review, ScrapeRun, TrendReport, User
 
 random.seed(42)
 
@@ -41,11 +41,8 @@ NL_SUBJECTS = [
 
 def run(reset: bool = False):
     """Safe by default: refuses to wipe a database that already has data.
-    Use `python seed.py --reset` to force a full reseed (destroys scraped history!)."""
-    import migrate
-
-    Base.metadata.create_all(engine)
-    migrate.run()  # existing databases may predate newer columns
+    Use `python seed.py --reset` to force a full reseed (destroys scraped v1 history!).
+    Requires `alembic upgrade head` first. Only v1 tables are ever touched."""
     db = SessionLocal()
     existing = db.query(Product).count()
     if existing and not reset:
@@ -53,10 +50,9 @@ def run(reset: bool = False):
         db.close()
         return
     if reset:
-        db.close()
-        Base.metadata.drop_all(engine)
-        Base.metadata.create_all(engine)
-        db = SessionLocal()
+        for model in (PricePoint, Review, Collection, Preference, Product, User,
+                      Newsletter, ScrapeRun, TrendReport):  # children before parents
+            db.query(model).delete()
 
     admin = User(name="Yiren Xu", email="yiren@pendulum.com", role="admin")
     members = [User(name=n, email=e) for n, e in [
