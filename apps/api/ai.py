@@ -18,22 +18,29 @@ def _client():
         return None
 
 
-def _ask_json(prompt: str, system: str = "Reply with valid JSON only.") -> dict | None:
+def _ask_json(prompt: str | list, system: str = "Reply with valid JSON only.",
+              max_tokens: int = 1500) -> dict | None:
+    """None when there is no key, the call fails, or the reply is truncated or not JSON."""
     client = _client()
     if client is None:
         return None
     try:
         msg = client.messages.create(
             model=MODEL,
-            max_tokens=1500,
+            max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": prompt}],
         )
+        print(f"INFO: claude call model={MODEL} input_tokens={msg.usage.input_tokens} "
+              f"output_tokens={msg.usage.output_tokens} stop_reason={msg.stop_reason}")
+        if msg.stop_reason != "end_turn":  # e.g. max_tokens: the reply is incomplete
+            return None
         text = msg.content[0].text.strip()
         if text.startswith("```"):
             text = text.strip("`").removeprefix("json").strip()
         return json.loads(text)
-    except Exception:
+    except Exception as e:
+        print(f"WARNING: claude call failed: {type(e).__name__}: {str(e)[:300]}")
         return None
 
 
