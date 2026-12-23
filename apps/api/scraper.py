@@ -5,7 +5,7 @@ error; nothing is ever synthesized in its place. No LLM, image or embedding work
 here.
 
 Run manually:  python -m scraper            (one snapshot)
-Scheduled:     ENABLE_SCHEDULER=1           (daily, see jobs.py)
+Scheduled:     python -m cli collect       (external cron)
 """
 
 import gzip
