@@ -111,7 +111,7 @@ class ScrapeRun(Base):
     __tablename__ = "scrape_runs"
     id: Mapped[int] = mapped_column(primary_key=True)
     ran_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    mode: Mapped[str] = mapped_column(String(20), default="live")  # live | demo-drift
+    mode: Mapped[str] = mapped_column(String(20), default="live")  # live | failed (legacy rows: demo-drift)
     items: Mapped[int] = mapped_column(Integer, default=0)
 
 

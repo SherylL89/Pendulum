@@ -1,8 +1,8 @@
 """Agentic product ingestion.
 
 Real sources: fetch a listing page with httpx, let Claude extract structured product JSON
-(resilient to layout changes — no CSS selectors to maintain). Demo source: applies realistic
-price drift to existing products so the pipeline runs end-to-end without network or keys.
+(resilient to layout changes — no CSS selectors to maintain). Only observed prices are ever
+written: a source that fails is logged and skipped, and nothing is synthesized in its place.
 
 Run manually:  python -m scraper            (one snapshot)
 Scheduled:     ENABLE_SCHEDULER=1           (daily, see jobs.py)
@@ -59,32 +59,31 @@ def _clean_html(html: str) -> str:
 
 
 def extract_products(page_html: str, brand: str, category: str) -> list[dict]:
-    """Claude turns cleaned page text into structured products. Empty list if no key."""
+    """Claude turns cleaned page text into structured products. Raises on failure so the
+    caller can record why the source produced nothing."""
     client = ai._client()
     if client is None:
-        return []
-    try:
-        text_in = _clean_html(page_html)
-        msg = client.messages.create(
-            model=ai.MODEL,
-            max_tokens=3000,
-            system="Reply with valid JSON only.",
-            messages=[{
-                "role": "user",
-                "content": (
-                    "Extract fashion products from this listing page text. [IMG url] markers are "
-                    "product images — pair each product with the nearest one. Return JSON list: "
-                    '[{"name":str,"price":float,"image_url":str|null,"colors":[str],"material":str|null}]. '
-                    "Max 20 items. Skip navigation/menu items; products have prices.\n\n" + text_in[:40000]
-                ),
-            }],
-        )
-        text = msg.content[0].text.strip()
-        if text.startswith("```"):
-            text = text.strip("`").removeprefix("json").strip()
-        return json.loads(text)
-    except Exception:
-        return []
+        raise RuntimeError("HTML source needs Claude extraction, but no Anthropic client is available "
+                           "(is ANTHROPIC_API_KEY set?)")
+    text_in = _clean_html(page_html)
+    msg = client.messages.create(
+        model=ai.MODEL,
+        max_tokens=3000,
+        system="Reply with valid JSON only.",
+        messages=[{
+            "role": "user",
+            "content": (
+                "Extract fashion products from this listing page text. [IMG url] markers are "
+                "product images — pair each product with the nearest one. Return JSON list: "
+                '[{"name":str,"price":float,"image_url":str|null,"colors":[str],"material":str|null}]. '
+                "Max 20 items. Skip navigation/menu items; products have prices.\n\n" + text_in[:40000]
+            ),
+        }],
+    )
+    text = msg.content[0].text.strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json").strip()
+    return json.loads(text)
 
 
 SUBCATEGORY_TAGS = ("product-subcategory", "subcategory", "product-category", "category")
@@ -224,7 +223,8 @@ def _upsert_product(db, item: dict, brand: str, category: str, today: str, feed_
             url = storage.store_image(data)
             # R2 copy when configured; otherwise hotlink the source image directly
             p.image_url = url or item["image_url"]
-        except Exception:
+        except Exception as e:
+            print(f"WARNING: image copy failed for product {p.id}, hotlinking source: {type(e).__name__}: {e}")
             p.image_url = item["image_url"]
 
     promo = f"{p.discount_pct}% off" if p.discount_pct else item.get("promo", "")
@@ -238,54 +238,58 @@ def _upsert_product(db, item: dict, brand: str, category: str, today: str, feed_
     return p.id
 
 
-def _demo_drift(db, today: str) -> int:
-    """Keyless/demo mode: drift existing prices so history keeps accumulating."""
-    n = 0
-    for p in db.query(Product).all():
-        promo = "20% off" if random.random() < 0.04 else ""
-        new_price = max(10, round(p.price * random.uniform(0.98, 1.02), 0))  # symmetric drift
-        p.change_pct = round((new_price - p.price) / p.price * 100, 2)
-        p.price = new_price
-        db.add(PricePoint(product_id=p.id, date=today,
-                          brand_price=new_price,
-                          retailer_price=round(new_price * (0.8 if promo else 1.0), 0), promo=promo))
-        n += 1
-    return n
+def _scrape_source(db, src: dict, today: str) -> int:
+    """Fetch, parse and stage one source. Raises on any failure, including an empty result."""
+    resp = httpx.get(src["url"], timeout=30, follow_redirects=True,
+                     headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                              "Accept-Language": "en-US,en;q=0.9"})
+    resp.raise_for_status()  # block pages (403/429) must not be parsed as listings
+    if "products.json" in src["url"]:
+        items = parse_shopify(resp.json())  # structured Shopify feed, no AI needed
+    else:
+        items = extract_products(resp.text, src["brand"], src["category"])
+    if not items:
+        raise ValueError("source returned no products")
+    for item in items:
+        _upsert_product(db, item, src["brand"], src["category"], today, len(items))
+    return len(items)
 
 
 def snapshot() -> dict:
-    """One ingestion run across all sources (or demo drift when none configured)."""
+    """One ingestion run across all sources.
+
+    Sources are isolated: each commits on success and rolls back on failure, so one bad
+    source neither stops the others nor leaves half its products behind. When every source
+    fails (or none is configured) the run is recorded as failed and no prices are written.
+    """
     import migrate
 
     migrate.run()
     embeddings.ensure_schema()
     db = SessionLocal()
     today = str(datetime.utcnow().date())
-    counts, mode = 0, "live"
+    counts, failures = 0, []
     try:
-        if SOURCES:
-            for src in SOURCES:
-                try:
-                    resp = httpx.get(src["url"], timeout=30, follow_redirects=True,
-                                     headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                                              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-                                              "Accept-Language": "en-US,en;q=0.9"})
-                    if "products.json" in src["url"]:
-                        items = parse_shopify(resp.json())  # structured Shopify feed, no AI needed
-                    else:
-                        items = extract_products(resp.text, src["brand"], src["category"])
-                    feed_size = len(items)
-                    for item in items:
-                        _upsert_product(db, item, src["brand"], src["category"], today, feed_size)
-                        counts += 1
-                except Exception:
-                    continue
-        if counts == 0:
-            mode = "demo-drift"
-            counts = _demo_drift(db, today)
+        if not SOURCES:
+            print("ERROR: scrape run failed: no valid SCRAPE_SOURCES configured")
+        for src in SOURCES:
+            try:
+                n = _scrape_source(db, src, today)
+                db.commit()
+                counts += n
+            except Exception as e:
+                db.rollback()
+                failure = {"brand": src.get("brand"), "url": src.get("url"),
+                           "error_type": type(e).__name__, "error": str(e)[:500]}
+                failures.append(failure)
+                print(f"ERROR: scrape source failed: {json.dumps(failure)}")
+        mode = "live" if counts else "failed"
         db.add(ScrapeRun(ran_at=datetime.utcnow(), mode=mode, items=counts))
         db.commit()
-        return {"mode": mode, "items": counts, "date": today}
+        print(f"Scrape run finished: mode={mode} items={counts} "
+              f"sources_failed={len(failures)}/{len(SOURCES)}")
+        return {"mode": mode, "items": counts, "date": today, "failures": failures}
     finally:
         db.close()
 

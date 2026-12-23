@@ -1,10 +1,12 @@
 import base64
 import hashlib
+import hmac
 import json
 import os
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -40,6 +42,32 @@ def _startup():
 _startup()
 
 app = FastAPI(title="Pendulum API", version="0.2.0")
+
+
+def _requires_secret(method: str, path: str) -> bool:
+    """Every write is protected by default, so new endpoints can't be left open by accident.
+    /similar is a read, but calls the paid embedding API on each request."""
+    if method == "OPTIONS":  # CORS preflight cannot carry custom headers
+        return False
+    return (method not in ("GET", "HEAD")
+            or path.startswith("/admin/")
+            or path.rstrip("/").endswith("/similar"))
+
+
+@app.middleware("http")
+async def require_admin_secret(request: Request, call_next):
+    """Temporary shared-secret gate (X-Admin-Secret header) until real auth lands."""
+    if _requires_secret(request.method, request.url.path):
+        expected = os.environ.get("ADMIN_SECRET", "")
+        if not expected:  # fail closed: a missing setting must not open the routes
+            return JSONResponse({"detail": "ADMIN_SECRET is not configured"}, status_code=503)
+        given = request.headers.get("x-admin-secret", "")
+        if not hmac.compare_digest(given.encode(), expected.encode()):
+            return JSONResponse({"detail": "Missing or invalid X-Admin-Secret header"}, status_code=401)
+    return await call_next(request)
+
+
+# Added after the auth gate so it wraps it: 401s need CORS headers to be readable in browsers.
 _origins = os.environ.get("CORS_ORIGINS", "*").split(",")
 app.add_middleware(
     CORSMiddleware, allow_origins=_origins, allow_methods=["*"], allow_headers=["*"]
@@ -140,15 +168,19 @@ def _product_dict(p: Product) -> dict:
 
 
 def _cached_feedback(db: Session, p: Product) -> dict:
-    """Sentiment analysis cached on the product; recomputed only when reviews change."""
+    """Sentiment analysis cached on the product; recomputed only when reviews change.
+
+    Only real analyses are cached or served from cache: existing rows may still hold the
+    old sample percentages, or an analysis Claude produced from zero reviews."""
     reviews = [r.text for r in db.scalars(select(Review).where(Review.product_id == p.id)).all()]
     h = hashlib.sha1("\n".join(sorted(reviews)).encode()).hexdigest()
-    if p.feedback_hash == h and p.feedback_cache:
+    if reviews and p.feedback_hash == h and (p.feedback_cache or {}).get("source") == "claude":
         return p.feedback_cache
     result = ai.analyze_feedback(reviews)
-    p.feedback_cache = result
-    p.feedback_hash = h
-    db.commit()
+    if result["source"] == "claude":
+        p.feedback_cache = result
+        p.feedback_hash = h
+        db.commit()
     return result
 
 

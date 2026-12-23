@@ -40,7 +40,8 @@ docker compose up --build # web :3000, api :8000, postgres :5432
 
 ## AI & data features
 
-Everything degrades gracefully — with no keys configured the app runs fully on fallbacks.
+Most features degrade gracefully without keys. Prices and review sentiment are never
+synthesized: a failed scrape is logged and writes nothing, and missing sentiment is empty.
 
 | Feature | Powered by | Env vars |
 |---|---|---|
@@ -59,6 +60,9 @@ once after connecting), Cloudflare R2 for images.
 
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
 (IMAP fetch), `POST /admin/backfill-embeddings`.
+
+All writes (`POST`), `/admin/*` and `/products/{id}/similar` require an `X-Admin-Secret` header
+matching the `ADMIN_SECRET` env var; without that variable they return 503.
 
 **Seeding is safe:** `python seed.py` refuses to touch a non-empty database; use
 `--reset` only when you intend to wipe scraped history.
