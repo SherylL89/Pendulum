@@ -445,7 +445,7 @@ def admin_snapshot():
 @app.post("/admin/backfill-embeddings")
 def admin_backfill():
     """Embed all products — run once after pointing VECTOR_DATABASE_URL at Supabase."""
-    return {"embedded": scraper.backfill_embeddings()}
+    return {"embedded": embeddings.backfill()}
 
 
 @app.get("/dashboard/analytics")

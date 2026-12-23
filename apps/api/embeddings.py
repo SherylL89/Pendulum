@@ -140,3 +140,17 @@ def search(vec: list[float], limit: int = 9, exclude_id: int | None = None) -> l
         scored.append((dot, pid))
     scored.sort(reverse=True)
     return [pid for _, pid in scored[:limit]]
+
+
+def backfill() -> int:
+    """Embed every v1 product (run once after enabling Supabase)."""
+    from db import SessionLocal
+    from models import Product
+
+    ensure_schema()
+    n = 0
+    with SessionLocal() as db:
+        for p in db.query(Product).all():
+            upsert(p.id, embed_text(product_text(p)))
+            n += 1
+    return n
