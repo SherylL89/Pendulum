@@ -16,27 +16,21 @@ import analytics
 import auth
 import embeddings
 import enrich
-import jobs
 import newsletter_ingest
 import pdf_export
 import scraper
 import trend_agent
 from db import engine, get_db
+from freshness import source_freshness
 from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
 
 
 def _startup():
-    """Boot steps are individually defensive: a vector-store or scheduler hiccup
-    must never stop the API from serving. The schema itself is owned by Alembic
-    (`alembic upgrade head`), never by app startup."""
-    for label, step in (
-        ("vector schema", embeddings.ensure_schema),
-        ("scheduler", jobs.start),
-    ):
-        try:
-            step()
-        except Exception as e:
-            print(f"WARNING: startup step '{label}' failed: {e}")
+    """Alembic owns the application schema. Vector storage is optional."""
+    try:
+        embeddings.ensure_schema()
+    except Exception as e:
+        print(f"WARNING: startup step 'vector schema' failed: {e}")
 
 
 _startup()
@@ -58,6 +52,11 @@ app.add_middleware(
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/health/freshness")
+def health_freshness(db: Session = Depends(get_db)):
+    return source_freshness(db)
 
 
 @app.get("/health/db")
@@ -384,7 +383,7 @@ def trend_pdf(tid: int, db: Session = Depends(get_db)):
 
 @app.post("/admin/snapshot")
 def admin_snapshot():
-    """Manually trigger an ingestion run (also scheduled daily via ENABLE_SCHEDULER)."""
+    """Manually trigger an ingestion run (also scheduled by external cron)."""
     return scraper.snapshot()
 
 

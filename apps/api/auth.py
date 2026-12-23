@@ -81,7 +81,8 @@ async def require_session(request: Request, call_next):
         user = await run_in_threadpool(authenticate, request.headers.get("authorization", ""))
     except HTTPException as exc:
         return JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)
-    admin_only = path.startswith("/admin/") or path.rstrip("/") in ("/admin", "/health/db")
+    admin_only = path.startswith("/admin/") or path.rstrip("/") in (
+        "/admin", "/health/db", "/health/freshness")
     if ((admin_only and user.role != "admin")
             or (request.method not in ("GET", "HEAD") and user.role == "viewer")):
         return JSONResponse({"detail": "Insufficient permissions"}, 403)
