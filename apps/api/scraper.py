@@ -1,4 +1,6 @@
-"""Collection: one daily observation of every configured Shopify source, in the v2 schema.
+"""Collection: one daily observation of every Shopify source, in the v2 schema.
+
+Sources come from SCRAPE_SOURCES and from stores customers added to a watchlist.
 
 Only observed data is written. A source that fails is recorded in source_runs with its
 error; nothing is ever synthesized in its place. No LLM, image or embedding work happens
@@ -9,10 +11,12 @@ Scheduled:     python -m cli collect       (external cron)
 """
 
 import gzip
+import ipaddress
 import json
 import os
 import random
 import re
+import socket
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -35,6 +39,8 @@ PAGE_DELAY = (1.0, 2.0)        # seconds between requests to a source
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 MAX_RETRY_WAIT = 60
+PROBE_TIMEOUT = 10
+MAX_PROBE_DELAY = 10           # longest crawl-delay a customer waits out while adding a store
 UNKNOWN_CURRENCY = "XXX"       # ISO 4217 "no currency": never guess USD
 STATUS_RANK = {"failed": 0, "partial": 1, "success": 2}
 
@@ -82,20 +88,52 @@ class Feed:
     robots_checked_at: datetime | None = None
 
 
+class ForbiddenAddress(ValueError):
+    pass
+
+
+class _PublicTransport(httpx.HTTPTransport):
+    """Customers choose the URLs, so never connect into our own network, redirects included.
+
+    Connects to the address it checked, because a second DNS lookup could answer differently."""
+
+    def __init__(self):
+        # Pooling is per address, and two stores on one address must not share a TLS session.
+        super().__init__(limits=httpx.Limits(max_keepalive_connections=0))
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if request.url.port not in (None, 80, 443):
+            raise ForbiddenAddress(f"port {request.url.port} is not allowed")
+        try:
+            found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError as e:
+            raise httpx.ConnectError(f"cannot resolve {host}: {e}", request=request) from e
+        addresses = sorted({ipaddress.ip_address(info[4][0]) for info in found}, key=lambda a: (a.version, a))
+        for address in addresses:
+            if not (getattr(address, "ipv4_mapped", None) or address).is_global:
+                raise ForbiddenAddress(f"{host} is not a public address")
+        return super().handle_request(httpx.Request(
+            request.method, request.url.copy_with(host=str(addresses[0])), headers=request.headers,
+            stream=request.stream, extensions={**request.extensions, "sni_hostname": host}))
+
+
 def _new_client() -> httpx.Client:
-    return httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+    return httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT},
+                        transport=_PublicTransport())
 
 
 class _PoliteHttp:
     """Spaces out requests, retries transient errors, and obeys robots.txt."""
 
-    def __init__(self, client: httpx.Client):
+    def __init__(self, client: httpx.Client, attempts: int = MAX_ATTEMPTS):
         self.client = client
+        self.attempts = attempts
         self.robots = Protego.parse("")
         self.requested = False
 
     def get(self, url: str, params: dict | None = None) -> httpx.Response:
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        for attempt in range(1, self.attempts + 1):
             if self.requested:
                 time.sleep(max(random.uniform(*PAGE_DELAY), self.robots.crawl_delay(USER_AGENT) or 0))
             self.requested = True
@@ -103,13 +141,13 @@ class _PoliteHttp:
             try:
                 resp = self.client.get(url, params=params)
             except httpx.TransportError:
-                if attempt == MAX_ATTEMPTS:
+                if attempt == self.attempts:
                     raise
             else:
                 retry_after = resp.headers.get("retry-after", "")
                 if retry_after.isdigit():
                     wait = int(retry_after)
-                if (resp.status_code not in RETRY_STATUSES or attempt == MAX_ATTEMPTS
+                if (resp.status_code not in RETRY_STATUSES or attempt == self.attempts
                         or wait > MAX_RETRY_WAIT):
                     return resp
             time.sleep(wait)
@@ -191,6 +229,39 @@ def fetch_feed(source_url: str, want_currency: bool) -> Feed:
     except Exception as e:
         feed.error = _describe(e)
     return feed
+
+
+def probe(source_url: str) -> tuple[str | None, str | None]:
+    """Check a store someone wants to track: (why it can't be, or None; its currency, if known)."""
+    parts = urlsplit(source_url)
+    root, feed_url = f"https://{parts.netloc}", f"{source_url}/products.json"
+    try:
+        with _new_client() as client:
+            client.timeout = PROBE_TIMEOUT
+            http = _PoliteHttp(client, attempts=1)
+            http.load_robots(root)
+            if (not http.allowed(f"{feed_url}?limit={PAGE_SIZE}&page=1")
+                    or (http.robots.crawl_delay(USER_AGENT) or 0) > MAX_PROBE_DELAY):
+                return "This store doesn’t allow automated tracking.", None
+            resp = http.get(feed_url, params={"limit": 1, "page": 1})
+            if resp.status_code == 429:
+                return "This store is limiting requests right now. Try again in a few minutes.", None
+            if resp.status_code in (401, 403):
+                return "This store blocks automated tracking.", None
+            if resp.status_code >= 500:
+                resp.raise_for_status()
+            try:
+                products = resp.json()["products"] if resp.is_success else None
+            except (ValueError, KeyError, TypeError):
+                products = None
+            if not isinstance(products, list):
+                return ("We couldn’t find a Shopify product feed here. We only support Shopify stores. "
+                        "If this is one, enter its home page."), None
+            if not products:
+                return "This store has no public products to track.", None
+            return None, _detect_currency(http, root)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return "We couldn’t reach this store. Check the URL or try again later.", None
 
 
 # ───────────────────────── parsing ─────────────────────────
@@ -472,13 +543,25 @@ def _collect(cfg: dict) -> dict:
                       started_at)
 
 
+def _registered_sources() -> list[dict]:
+    """Active stores already in the database, including those customers added."""
+    try:
+        with SessionLocal() as db:
+            return [{"url": f"{url}/products.json"} for url in db.scalars(
+                select(Source.canonical_url).filter_by(status="active", platform="shopify").order_by(Source.id))]
+    except Exception as e:
+        print(f"ERROR: could not list registered sources: {_describe(e)}")
+        return []
+
+
 def snapshot() -> dict:
     """One collection run. Each source is fetched and committed on its own, so a failure
     never affects the others."""
     results, seen = [], set()
-    if not SOURCES:
-        print("ERROR: collection failed: no valid SCRAPE_SOURCES configured")
-    for cfg in SOURCES:
+    sources = SOURCES + _registered_sources()  # configuration first: it can carry a currency
+    if not sources:
+        print("ERROR: collection failed: no SCRAPE_SOURCES configured and no stores registered")
+    for cfg in sources:
         try:
             url = canonical_url(cfg["url"])
             if url in seen:

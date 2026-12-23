@@ -7,7 +7,7 @@ import TopBar from "@/components/TopBar";
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
-  if (path === "/onboarding" || path === "/login" || path === "/register") return children;
+  if (path === "/onboarding" || path === "/login" || path === "/register" || path === "/invite") return children;
   return (
     <div className="flex min-h-screen">
       <Sidebar />

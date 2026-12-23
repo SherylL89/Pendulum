@@ -36,8 +36,9 @@ def test_freshness(db, monkeypatch, capsys):
     assert cli.main(["freshness"]) == 1  # empty inventory
     capsys.readouterr()
     now = datetime.now(timezone.utc)
-    for name in ["blocked", "current", "missing", "old"]:
+    for name in ["blocked", "current", "just added", "missing", "old"]:
         db.add(Source(canonical_url=name, platform="shopify", currency="USD",
+                      created_at=now - timedelta(hours=1 if name == "just added" else 100),
                       status="blocked" if name == "blocked" else "active"))
     db.flush()
     for name, hours, status in [("current", 26, "success"), ("old", 49, "success"),
@@ -49,9 +50,11 @@ def test_freshness(db, monkeypatch, capsys):
     db.commit()
     assert source_freshness(db, now) == [
         {"source": "current", "last_run": now - timedelta(hours=26), "overdue": False},
+        {"source": "just added", "last_run": None, "overdue": False},
         {"source": "missing", "last_run": None, "overdue": True},
         {"source": "old", "last_run": now - timedelta(hours=49), "overdue": True},
     ]
+    monkeypatch.setenv("OPERATOR_TENANT_ID", "1")
     monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
     with TestClient(app) as client:
         path = "/health/freshness"
@@ -61,9 +64,9 @@ def test_freshness(db, monkeypatch, capsys):
             monkeypatch.setattr(auth, "authenticate", lambda header, profile=profile: profile)
             res = client.get(path)
             assert res.status_code == status
-        assert res.json()[1] == {"source": "missing", "last_run": None, "overdue": True}
+        assert res.json()[2] == {"source": "missing", "last_run": None, "overdue": True}
     assert cli.main(["freshness"]) == 1
-    assert json.loads(capsys.readouterr().out)["sources"][2]["overdue"]
+    assert json.loads(capsys.readouterr().out)["sources"][3]["overdue"]
     db.query(SourceRun).filter_by(status="success").update({"completed_at": now})
     db.query(Source).filter_by(canonical_url="missing").update({"status": "removed"})
     db.commit()

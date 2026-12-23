@@ -279,6 +279,7 @@ class RawFeedArchive(Base):
 class Watchlist(TenantOwned, Base):
     __tablename__ = "watchlists"
     id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), server_default="My watchlist")
     active: Mapped[bool] = mapped_column(server_default=true())
 
 

@@ -10,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import ai
@@ -26,7 +25,9 @@ import newsletter_ingest
 import pdf_export
 import scraper
 import signals
+import team
 import trend_agent
+import watchlists
 from db import SessionLocal, engine, get_db
 from freshness import source_freshness
 from models import (
@@ -49,6 +50,8 @@ app = FastAPI(title="Pendulum API", version="0.2.0")
 app.include_router(auth.router)
 app.include_router(signals.router)
 app.include_router(onboarding.router)
+app.include_router(team.router)
+app.include_router(watchlists.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
 _origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
@@ -423,31 +426,7 @@ def purge_demo(db: Session = Depends(get_db)):
     return {"purged": len(ids), "remaining_products": remaining}
 
 
-# ---------- team ----------
-
-class InviteIn(BaseModel):
-    email: str
-    name: str = ""
-
-
-@app.get("/team")
-def team(db: Session = Depends(get_db)):
-    rows = db.scalars(select(User)).all()
-    return [{"id": u.id, "name": u.name, "email": u.email, "role": u.role} for u in rows]
-
-
-@app.post("/team/invite")
-def invite(body: InviteIn, db: Session = Depends(get_db)):
-    if (db.scalar(select(func.count(User.id))) or 0) >= 10:
-        raise HTTPException(400, "Team has reached the 10 member maximum")
-    u = User(name=body.name or body.email.split("@")[0], email=body.email.strip().lower())
-    db.add(u)
-    try:
-        db.commit()
-    except IntegrityError:
-        raise HTTPException(409, "Email unavailable") from None
-    return {"id": u.id, "email": u.email}
-
+# ---------- digests ----------
 
 @app.get("/digest/preview")
 def preview_digest(cadence: digest.Cadence = "weekly", db: Session = Depends(get_db),

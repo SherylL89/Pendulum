@@ -10,11 +10,13 @@ import Logo from "./Logo";
 const NAV = [
   { href: "/dashboard", label: "Dashboard" },
   { href: "/signals", label: "Signals" },
+  { href: "/watchlists", label: "Watchlists" },
   { href: "/performance", label: "Performance" },
   { href: "/collections", label: "Collection" },
   { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
   { href: "/team", label: "Team" },
+  { href: "/settings", label: "Settings" },
 ];
 
 export default function Sidebar() {

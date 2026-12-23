@@ -59,7 +59,7 @@ export default function Dashboard() {
               </button>
             ))}
           </div>
-          {user.role === "admin" && <SnapshotButton />}
+          {user.operator && <SnapshotButton />}
         </div>
       </header>
 

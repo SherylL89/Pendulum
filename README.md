@@ -36,7 +36,8 @@ npm run dev               # http://localhost:3000
 
 Replace `brand.com` with a Shopify store whose `/products.json` is public and that you are allowed
 to collect. Then open http://localhost:3000/register, create an account and enter the same store
-in the Competitors step. Collect first: setup only accepts stores that a collection has registered.
+in the Competitors step. Setup only accepts registered stores. To add any other Shopify store, use
+the Watchlists page: it checks the store and the next collection picks it up.
 
 The dashboard shows only collected data, so it starts with one day. Price changes, availability
 changes and demand signals need at least two daily runs.
@@ -63,6 +64,8 @@ The API and CLI read the process environment. Only Docker Compose loads `.env`.
 | `NEXT_PUBLIC_API_URL` | Production | API address for the web app, read at build time. Defaults to `http://localhost:8000` |
 | `SCRAPE_SOURCES` | Collection | JSON list of Shopify feeds to collect |
 | `ANTHROPIC_API_KEY` | Optional | Claude features. Without it, products are normalized by keyword rules |
+| `OPERATOR_TENANT_ID` | Operators | Tenant whose admins may use `/admin/*`, `/health/db` and `/health/freshness`. Unset, nobody can |
+| `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_WEB_URL` | Team invites | Email delivery and the web address its links open |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_API_URL` | Digests only | Email delivery, see [Daily and weekly digests](#daily-and-weekly-digests) |
 | `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Optional | Port defaults to 587. Set the user and password if your server requires a login |
 
@@ -103,15 +106,15 @@ secret invalidates all sessions.
 
 1. POST JSON with `email` and `password` to `/auth/register`. Passwords must have at
    least 12 characters after trimming and fit in 72 UTF-8 bytes. Signups create a new
-   tenant with a member account. Seeded and invited users have no password and
-   cannot log in until an operator provisions a bcrypt hash.
+   tenant with an admin account. Invited users choose a password through the emailed
+   link, which works once within 7 days (`POST /team/accept`). Seeded users have no password.
 2. POST the same JSON to `/auth/login`. Copy the response's `Authorization` header
    unchanged into subsequent requests. The bearer JWT expires after seven days.
    Both endpoints return only the profile in JSON. Use HTTPS and redact authorization headers.
-3. GET `/auth/me` to check the current profile. Only signup, login, digest opt-out, GET `/health`,
-   `/docs` and `/openapi.json` are public. Viewers can read, members can also write.
-   Reserve `admin` for trusted operators because `/admin/*` changes shared market
-   data. Assign roles directly in the database. Role changes apply on the next request.
+3. GET `/auth/me` to check the current profile. Only signup, login, accepting an invite, digest opt-out, GET `/health`,
+   `/docs` and `/openapi.json` are public. Viewers can read, members can also write,
+   admins also change roles and remove people. `/admin/*` changes shared market data, so it
+   also requires the admin's tenant to be `OPERATOR_TENANT_ID`. Role changes apply on the next request.
 
 Run `alembic upgrade head` as the schema owner before deploying. Legacy private rows
 belong to tenant 1. `POST /newsletters/poll` works only for the tenant in
@@ -119,7 +122,9 @@ belong to tenant 1. `POST /newsletters/poll` works only for the tenant in
 
 For production PostgreSQL, run the API under a separate non-owner role without
 superuser or BYPASSRLS privileges. Grant only required table operations and sequence
-usage, including the tenant ID sequence. Run migrations separately and start the API
+usage, including the tenant ID sequence. Team and watchlist management need `INSERT` on
+`sources`, `INSERT, DELETE` on `watchlist_sources`, `INSERT` on `watchlists`, and `DELETE` on `users`
+and `preferences`. Run migrations separately and start the API
 with `uvicorn main:app --host 0.0.0.0 --port 8000`. The local Compose example uses
 one database owner for migrations and runtime, which bypasses PostgreSQL row security.
 Give collectors a separate role with access only to shared market tables.
@@ -138,8 +143,10 @@ Their old contents are kept in `collections.v1_product_ids`.
 ## Daily collection and missed-run alerts
 
 To collect by hand, run `python -m cli collect` from `apps/api`, or
-`docker compose exec api python -m cli collect`. It collects every store in `SCRAPE_SOURCES`,
-normalizes the products and refreshes the signals.
+`docker compose exec api python -m cli collect`. It collects every store in `SCRAPE_SOURCES`
+and every other active Shopify store in `sources`, which includes those customers added. The run
+then normalizes the products and refreshes the signals. To stop collecting a store, remove it from
+`SCRAPE_SOURCES` and set its `sources.status` to `removed`.
 
 On a single server, add the schedule with `crontab -e`. This assumes the server clock is UTC, the
 repo is in `/srv/pendulum`, and `/etc/pendulum.env` holds lines such as `export JWT_SECRET='...'`:
@@ -171,8 +178,8 @@ the enrichment result, and exits 1 for partial or failed runs or no live results
 stderr. Exit 0 means success.
 
 The watchdog exits 1 if there are no active sources, the query fails, or any
-active source has never completed successfully or last succeeded more than
-26 hours ago. `GET /health/freshness` reports the same to `admin` sessions. Alert on HTTP errors, an empty array, or any
+active source last succeeded more than 26 hours ago. A source without any success
+counts from when it was added. `GET /health/freshness` reports the same to `admin` sessions. Alert on HTTP errors, an empty array, or any
 `overdue: true`. Each entry includes the canonical `source` URL and `last_run`
 completion timestamp (null for no success). The API starts no scheduler.
 IMAP and weekly trends remain manual until separately scheduled.

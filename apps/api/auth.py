@@ -20,19 +20,13 @@ from models import Tenant, User
 router = APIRouter(prefix="/auth")
 PUBLIC = {("GET", "/health"), ("GET", "/docs"), ("GET", "/openapi.json"),
           ("GET", "/digest/unsubscribe"), ("POST", "/digest/unsubscribe"),
-          ("POST", "/auth/login"), ("POST", "/auth/register")}
+          ("POST", "/auth/login"), ("POST", "/auth/register"), ("POST", "/team/accept")}
 DUMMY_HASH = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt())
 
 
-class Credentials(BaseModel):
+class PasswordIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    email: EmailStr
     password: SecretStr
-
-    @field_validator("email")
-    @classmethod
-    def normalize(cls, value):
-        return value.lower()
 
     @field_validator("password")
     @classmethod
@@ -41,6 +35,15 @@ class Credentials(BaseModel):
         if len(raw.strip()) < 12 or len(raw.encode()) > 72:
             raise ValueError("Password must have at least 12 non-padding characters and at most 72 bytes")
         return value
+
+
+class Credentials(PasswordIn):
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize(cls, value):
+        return value.lower()
 
 
 class Registration(Credentials):
@@ -78,6 +81,11 @@ def authenticate(header: str) -> Profile:
     raise HTTPException(401, "Invalid or missing session", headers={"WWW-Authenticate": "Bearer"})
 
 
+def is_operator(user: Profile) -> bool:
+    """Signups administer their own team. Shared market data takes an admin of the operator's tenant."""
+    return user.role == "admin" and str(user.tenant_id) == os.getenv("OPERATOR_TENANT_ID")
+
+
 async def require_session(request: Request, call_next):
     path = get_route_path(request.scope)
     if (request.method, path) in PUBLIC:
@@ -86,9 +94,9 @@ async def require_session(request: Request, call_next):
         user = await run_in_threadpool(authenticate, request.headers.get("authorization", ""))
     except HTTPException as exc:
         return JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)
-    admin_only = path.startswith("/admin/") or path.rstrip("/") in (
+    operator_only = path.startswith("/admin/") or path.rstrip("/") in (
         "/admin", "/health/db", "/health/freshness")
-    if ((admin_only and user.role != "admin")
+    if ((operator_only and not is_operator(user))
             or (request.method not in ("GET", "HEAD") and user.role == "viewer")):
         return JSONResponse({"detail": "Insufficient permissions"}, 403)
     request.state.user = user
@@ -105,6 +113,12 @@ def current_user(request: Request) -> Profile:
 
 def current_tenant(user: Profile = Depends(current_user)) -> int:
     return user.tenant_id
+
+
+def require_admin(user: Profile = Depends(current_user)) -> Profile:
+    if user.role != "admin":
+        raise HTTPException(403, "Only team admins can do this.")
+    return user
 
 
 async def validation_error(request: Request, exc: RequestValidationError):
@@ -127,7 +141,7 @@ def register(body: Registration) -> Profile:
             tid = conn.execute(Tenant.__table__.insert().values(
                 company=body.company.strip())).inserted_primary_key[0]
         values = dict(tenant_id=tid, email=body.email, name=body.email.split("@")[0][:120],
-                      role="member")
+                      role="admin")
         try:
             uid = conn.execute(User.__table__.insert().values(**values, password_hash=hashed)
                                ).inserted_primary_key[0]
@@ -156,5 +170,5 @@ def login(body: Credentials, response: Response) -> Profile:
 
 
 @router.get("/me")
-def me(user: Profile = Depends(current_user)) -> Profile:
-    return user
+def me(user: Profile = Depends(current_user)):
+    return {**user.model_dump(), "operator": is_operator(user)}
