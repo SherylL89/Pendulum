@@ -1,18 +1,19 @@
 import base64
 import hashlib
-import hmac
 import json
 import os
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import ai
 import analytics
+import auth
 import embeddings
 import enrich
 import newsletter_ingest
@@ -37,35 +38,14 @@ _startup()
 app = FastAPI(title="Pendulum API", version="0.2.0")
 
 
-def _requires_secret(method: str, path: str) -> bool:
-    """Every write is protected by default, so new endpoints can't be left open by accident.
-    /similar is a read, but calls the paid embedding API on each request; /health/db
-    exposes the database host and error text."""
-    if method == "OPTIONS":  # CORS preflight cannot carry custom headers
-        return False
-    return (method not in ("GET", "HEAD")
-            or path.startswith("/admin/")
-            or path.rstrip("/") in ("/health/db", "/health/freshness")
-            or path.rstrip("/").endswith("/similar"))
-
-
-@app.middleware("http")
-async def require_admin_secret(request: Request, call_next):
-    """Temporary shared-secret gate (X-Admin-Secret header) until real auth lands."""
-    if _requires_secret(request.method, request.url.path):
-        expected = os.environ.get("ADMIN_SECRET", "")
-        if not expected:  # fail closed: a missing setting must not open the routes
-            return JSONResponse({"detail": "ADMIN_SECRET is not configured"}, status_code=503)
-        given = request.headers.get("x-admin-secret", "")
-        if not hmac.compare_digest(given.encode(), expected.encode()):
-            return JSONResponse({"detail": "Missing or invalid X-Admin-Secret header"}, status_code=401)
-    return await call_next(request)
-
-
-# Added after the auth gate so it wraps it: 401s need CORS headers to be readable in browsers.
-_origins = os.environ.get("CORS_ORIGINS", "*").split(",")
+app.include_router(auth.router)
+app.middleware("http")(auth.require_session)
+app.add_exception_handler(RequestValidationError, auth.validation_error)
+_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+            if o.strip() and "*" not in o]
 app.add_middleware(
-    CORSMiddleware, allow_origins=_origins, allow_methods=["*"], allow_headers=["*"]
+    CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
 )
 
 
@@ -81,50 +61,12 @@ def health_freshness(db: Session = Depends(get_db)):
 
 @app.get("/health/db")
 def health_db():
-    """Diagnostics: database reachability, pool state, and schema readiness.
-    Never raises — reports the failure instead, so it works when things are broken."""
-    import time
-
-    from sqlalchemy import inspect as sa_inspect
-
-    out: dict = {"url_host": "", "connected": False, "pool": {}, "error": None}
     try:
-        raw = os.environ.get("DATABASE_URL", "sqlite (local)")
-        out["url_host"] = raw.split("@")[-1].split("/")[0] if "@" in raw else raw
-        out["vector_separate"] = bool(os.environ.get("VECTOR_DATABASE_URL"))
-    except Exception:
-        pass
-
-    try:
-        pool = engine.pool
-        out["pool"] = {
-            "size": getattr(pool, "size", lambda: None)(),
-            "checked_out": getattr(pool, "checkedout", lambda: None)(),
-            "overflow": getattr(pool, "overflow", lambda: None)(),
-        }
-    except Exception as e:
-        out["pool"] = {"error": str(e)}
-
-    try:
-        t0 = time.time()
         with engine.connect() as conn:
-            conn.execute(select(func.count(Product.id)))
-        out["connected"] = True
-        out["latency_ms"] = round((time.time() - t0) * 1000)
-    except Exception as e:
-        out["error"] = f"{type(e).__name__}: {str(e)[:400]}"
-        return out
-
-    try:
-        cols = {c["name"] for c in sa_inspect(engine).get_columns(Product.__tablename__)}
-        needed = {"subcategory", "discount_pct", "sold_out_ratio", "demand_score",
-                  "style", "print_pattern", "enriched"}
-        out["schema_current"] = needed.issubset(cols)
-        out["missing_columns"] = sorted(needed - cols)
-    except Exception as e:
-        out["schema_error"] = str(e)[:200]
-
-    return out
+            conn.execute(select(1))
+    except Exception:
+        raise HTTPException(503, "Database unavailable") from None
+    return {"connected": True}
 
 
 # ---------- dashboard ----------
@@ -296,8 +238,9 @@ def collections(db: Session = Depends(get_db)):
 
 
 @app.post("/collections")
-def create_collection(body: CollectionIn, db: Session = Depends(get_db)):
-    c = Collection(name=body.name, owner_id=1, product_ids=[])
+def create_collection(body: CollectionIn, user: auth.Profile = Depends(auth.current_user),
+                      db: Session = Depends(get_db)):
+    c = Collection(name=body.name, owner_id=user.id, product_ids=[])
     db.add(c)
     db.commit()
     return {"id": c.id, "name": c.name}
@@ -394,8 +337,10 @@ def ingest_newsletter(item: NewsletterIn):
 
 
 @app.post("/newsletters/poll")
-def poll_inbox():
+def poll_inbox(tenant_id: int = Depends(auth.current_tenant)):
     """Trigger an IMAP poll of the configured newsletter inbox."""
+    if str(tenant_id) != os.getenv("INBOX_TENANT_ID"):
+        raise HTTPException(403, "No inbox configured for tenant")
     return {"ingested": newsletter_ingest.poll_imap()}
 
 
@@ -500,7 +445,10 @@ def team(db: Session = Depends(get_db)):
 def invite(body: InviteIn, db: Session = Depends(get_db)):
     if (db.scalar(select(func.count(User.id))) or 0) >= 10:
         raise HTTPException(400, "Team has reached the 10 member maximum")
-    u = User(name=body.name or body.email.split("@")[0], email=body.email)
+    u = User(name=body.name or body.email.split("@")[0], email=body.email.strip().lower())
     db.add(u)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        raise HTTPException(409, "Email unavailable") from None
     return {"id": u.id, "email": u.email}

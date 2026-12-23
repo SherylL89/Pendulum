@@ -26,7 +26,11 @@ def db(monkeypatch):
 def test_freshness(db, monkeypatch, capsys):
     import embeddings
     monkeypatch.setattr(embeddings, "ensure_schema", lambda: None)
-    monkeypatch.setenv("ADMIN_SECRET", "test")
+    import auth
+    authenticate = auth.authenticate
+    monkeypatch.setattr(auth, "authenticate", lambda header: (
+        auth.Profile(id=1, tenant_id=1, email="admin@example.org", name="Admin", role="admin")
+        if header == "Bearer test" else authenticate(header)))
     from main import app, get_db
     from freshness import source_freshness
     from models import Source, SourceRun
@@ -56,7 +60,7 @@ def test_freshness(db, monkeypatch, capsys):
     with TestClient(app) as client:
         path = "/health/freshness"
         assert client.get(path).status_code == 401
-        res = client.get(path, headers={"X-Admin-Secret": "test"})
+        res = client.get(path, headers={"Authorization": "Bearer test"})
         assert res.status_code == 200
         assert res.json()[1] == {"source": "missing", "last_run": None, "overdue": True}
     assert cli.main(["freshness"]) == 1
