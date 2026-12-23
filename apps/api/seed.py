@@ -43,7 +43,7 @@ def run(reset: bool = False):
     """Safe by default: refuses to wipe a database that already has data.
     Use `python seed.py --reset` to force a full reseed (destroys scraped v1 history!).
     Requires `alembic upgrade head` first. Only v1 tables are ever touched."""
-    db = SessionLocal()
+    db = SessionLocal(tenant_id=1)
     existing = db.query(Product).count()
     if existing and not reset:
         print(f"Database already has {existing} products — skipping seed. Use --reset to wipe and reseed.")

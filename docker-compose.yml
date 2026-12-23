@@ -17,7 +17,10 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-pendulum}:${POSTGRES_PASSWORD:-pendulum}@db:5432/${POSTGRES_DB:-pendulum}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      ADMIN_SECRET: ${ADMIN_SECRET:-}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      INBOX_TENANT_ID: ${INBOX_TENANT_ID:-}
+      TREND_TENANT_ID: ${TREND_TENANT_ID:-}
       SEED_ON_START: "1"
     ports: ["8000:8000"]
     depends_on:
