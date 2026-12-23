@@ -53,7 +53,6 @@ synthesized: a failed scrape is logged and writes nothing, and missing sentiment
 | Daily collection (Shopify `/products.json`, v2 schema) | httpx, no AI | `SCRAPE_SOURCES` |
 | Newsletter inbox ingestion + classification | IMAP + Claude | `IMAP_HOST/USER/PASSWORD` |
 | Product images | Cloudflare R2 | `R2_*` |
-| Schedules (daily snapshot, 30-min IMAP, weekly trend) | APScheduler | `ENABLE_SCHEDULER=1` |
 
 See `.env.example` for the full list. Recommended production setup: AWS RDS for
 `DATABASE_URL`, Supabase for `VECTOR_DATABASE_URL` (run `POST /admin/backfill-embeddings`
@@ -62,11 +61,39 @@ once after connecting), Cloudflare R2 for images.
 **Ops endpoints:** `POST /admin/snapshot` (manual ingestion run), `POST /newsletters/poll`
 (IMAP fetch), `POST /admin/backfill-embeddings`.
 
-All writes (`POST`), `/admin/*`, `/health/db` and `/products/{id}/similar` require an `X-Admin-Secret` header
+All writes (`POST`), `/admin/*`, `/health/db`, `/health/freshness` and `/products/{id}/similar` require an `X-Admin-Secret` header
 matching the `ADMIN_SECRET` env var; without that variable they return 503.
 
 **Seeding is safe:** `python seed.py` refuses to touch a non-empty database; use
 `--reset` only when you intend to wipe scraped history.
+
+## Daily collection and missed-run alerts
+
+Create two independent managed cron jobs using the API image near PostgreSQL.
+Override the image command with the commands below, running from `/app`
+(`apps/api` locally). Apply `alembic upgrade head` before the first run.
+Inject the API's `DATABASE_URL` into both jobs and set `SCRAPE_SOURCES` on
+the collector using the JSON format in `.env.example`.
+
+| UTC schedule | Command |
+|---|---|
+| `0 6 * * *` | `python -m cli collect` |
+| `15 * * * *` | `python -m cli freshness` |
+
+Enable email or on-call notifications for nonzero exits and missed starts on
+both jobs. Keep the hourly check independent so a skipped daily job still
+triggers an alert. Each command writes a JSON report to stdout with total
+duration in seconds. Collection reports per-source status and item counts,
+and exits 1 for partial or failed runs or no live results. Diagnostics go to
+stderr. Exit 0 means success.
+
+The watchdog exits 1 if there are no active sources, the query fails, or any
+active source has never completed successfully or last succeeded more than
+26 hours ago. External HTTP monitors can instead poll `GET /health/freshness`
+with `X-Admin-Secret`. Alert on HTTP errors, an empty array, or any
+`overdue: true`. Each entry includes the canonical `source` URL and `last_run`
+completion timestamp (null for no success). The API starts no scheduler.
+IMAP and weekly trends remain manual until separately scheduled.
 
 ## Repo layout
 
