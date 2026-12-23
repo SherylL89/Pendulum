@@ -1,0 +1,5 @@
+{
+  "free": {"name": "Free", "max_sources": 3, "max_members": 2, "digests": ["weekly"]},
+  "pro": {"name": "Pro", "max_sources": 20, "max_members": 10, "digests": ["daily", "weekly"], "price_env": "STRIPE_PRICE_PRO"},
+  "enterprise": {"name": "Enterprise", "max_sources": null, "max_members": null, "digests": ["daily", "weekly"]}
+}

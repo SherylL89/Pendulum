@@ -15,6 +15,7 @@ const NAV = [
   { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
   { href: "/team", label: "Team" },
+  { href: "/settings/billing", label: "Billing" },
 ];
 
 export default function Sidebar() {

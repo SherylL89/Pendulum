@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
@@ -20,8 +20,14 @@ from models import Tenant, User
 router = APIRouter(prefix="/auth")
 PUBLIC = {("GET", "/health"), ("GET", "/docs"), ("GET", "/openapi.json"),
           ("GET", "/digest/unsubscribe"), ("POST", "/digest/unsubscribe"),
-          ("POST", "/auth/login"), ("POST", "/auth/register")}
+          ("POST", "/auth/login"), ("POST", "/auth/register"),
+          ("POST", "/billing/webhook")}  # verifies the Stripe signature
 DUMMY_HASH = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt())
+
+
+def allowed_origins() -> list[str]:
+    return [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+            if o.strip() and "*" not in o]
 
 
 class Credentials(BaseModel):
@@ -114,7 +120,9 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 
 @router.post("/register", status_code=201)
-def register(body: Registration) -> Profile:
+def register(body: Registration, tasks: BackgroundTasks) -> Profile:
+    from billing import register_customer  # billing imports this module
+
     signing_key()
     hashed = bcrypt.hashpw(body.password.get_secret_value().encode(), bcrypt.gensalt()).decode()
     # Reserve the tenant ID before INSERT so even the initial write satisfies RLS.
@@ -133,6 +141,7 @@ def register(body: Registration) -> Profile:
                                ).inserted_primary_key[0]
         except IntegrityError:
             raise HTTPException(409, "Email unavailable") from None
+        tasks.add_task(register_customer, tid, body.email)
         return Profile(id=uid, **values)
 
 

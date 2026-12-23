@@ -65,6 +65,7 @@ The API and CLI read the process environment. Only Docker Compose loads `.env`.
 | `ANTHROPIC_API_KEY` | Optional | Claude features. Without it, products are normalized by keyword rules |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_API_URL` | Digests only | Email delivery, see [Daily and weekly digests](#daily-and-weekly-digests) |
 | `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Optional | Port defaults to 587. Set the user and password if your server requires a login |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO` | Upgrades only | Paid plans, see [Plans and billing](#plans-and-billing) |
 
 `.env.example` lists the rest.
 
@@ -108,7 +109,7 @@ secret invalidates all sessions.
 2. POST the same JSON to `/auth/login`. Copy the response's `Authorization` header
    unchanged into subsequent requests. The bearer JWT expires after seven days.
    Both endpoints return only the profile in JSON. Use HTTPS and redact authorization headers.
-3. GET `/auth/me` to check the current profile. Only signup, login, digest opt-out, GET `/health`,
+3. GET `/auth/me` to check the current profile. Only signup, login, digest opt-out, the signed Stripe webhook, GET `/health`,
    `/docs` and `/openapi.json` are public. Viewers can read, members can also write.
    Reserve `admin` for trusted operators because `/admin/*` changes shared market
    data. Assign roles directly in the database. Role changes apply on the next request.
@@ -210,6 +211,28 @@ GRANT EXECUTE ON FUNCTION refresh_derived_views() TO <collector_role>;
 and `GET /signals/{product_id}` cover only sources on the tenant's active watchlists. Stores
 entered during setup form that watchlist. The dashboard, product lists and digests use it too.
 
+## Plans and billing
+
+`apps/api/plans.json` defines the plans and their limits (`null` means unlimited). Every tenant
+starts on Free, which needs no Stripe configuration.
+
+| Plan | Sources | Team members | Scheduled digests |
+|---|---|---|---|
+| Free | 3 | 2 | Weekly |
+| Pro | 20 | 10 | Daily and weekly |
+| Enterprise | Unlimited | Unlimited | Daily and weekly |
+
+A request that would exceed a limit returns 402 with a message naming the upgrade. Tenants already over a limit
+keep what they have but cannot add more.
+
+To sell Pro, create a recurring price in Stripe, enable the customer portal, and add a webhook for
+`https://<api>/billing/webhook` with the `customer.subscription.created`, `customer.subscription.updated`
+and `customer.subscription.deleted` events. Then set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
+`STRIPE_PRICE_PRO`. Checkout returns to the web origin it was opened from, which must be in `ALLOWED_ORIGINS`.
+
+Enterprise is assigned by an operator, and Stripe events never change it:
+`UPDATE tenants SET plan = 'enterprise' WHERE id = <tenant>`.
+
 ## Repo layout
 
 ```
@@ -244,10 +267,10 @@ python -m cli digest-weekly
 ```
 
 Each invocation sends once to every password-enabled user who has not opted
-out. There is no separate tenant status in this schema. Check the JSON counts
+out and whose plan includes that digest. The Free plan is weekly only. There is no separate tenant status in this schema. Check the JSON counts
 and nonzero exit status for failures. Re-running sends again to successful
 recipients. For a non-owner PostgreSQL cron role, grant read access to market
-and watchlist data and users, plus `GRANT EXECUTE ON FUNCTION digest_tenant_ids()
+and watchlist data, tenants and users, plus `GRANT EXECUTE ON FUNCTION digest_tenant_ids()
 TO digest_cron`. The function lists tenant IDs only. Each tenant's users and
 watchlists are read in a separate RLS-scoped session.
 

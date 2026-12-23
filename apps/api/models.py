@@ -18,6 +18,8 @@ class Tenant(Base):
     __tablename__ = "tenants"
     company: Mapped[str] = mapped_column(String(120), server_default="")
     setup_step: Mapped[int] = mapped_column(server_default="1")
+    plan: Mapped[str] = mapped_column(String(20), server_default="free")  # a key of plans.json
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
     id: Mapped[int] = mapped_column(primary_key=True)
 
 

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 import ai
 import analytics
 import auth
+import billing
 import catalog
 import onboarding
 import digest
@@ -49,12 +50,11 @@ app = FastAPI(title="Pendulum API", version="0.2.0")
 app.include_router(auth.router)
 app.include_router(signals.router)
 app.include_router(onboarding.router)
+app.include_router(billing.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
-_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
-            if o.strip() and "*" not in o]
 app.add_middleware(
-    CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    CORSMiddleware, allow_origins=auth.allowed_origins(), allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
 )
 
@@ -437,15 +437,17 @@ def team(db: Session = Depends(get_db)):
 
 
 @app.post("/team/invite")
-def invite(body: InviteIn, db: Session = Depends(get_db)):
-    if (db.scalar(select(func.count(User.id))) or 0) >= 10:
-        raise HTTPException(400, "Team has reached the 10 member maximum")
+def invite(body: InviteIn, db: Session = Depends(get_db), tenant_id: int = Depends(auth.current_tenant)):
+    tenant = billing.lock_tenant(db, tenant_id)
+    before = billing.usage(db, tenant_id)["members"]
     u = User(name=body.name or body.email.split("@")[0], email=body.email.strip().lower())
     db.add(u)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         raise HTTPException(409, "Email unavailable") from None
+    billing.enforce_limit(db, tenant, "members", before)
+    db.commit()
     return {"id": u.id, "email": u.email}
 
 

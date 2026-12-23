@@ -2,33 +2,40 @@
 
 import { useApi } from "@/lib/useApi";
 import { useState } from "react";
-import { post } from "@/lib/api";
+import UpgradePrompt from "@/components/UpgradePrompt";
+import { api, json, PlanLimitError } from "@/lib/api";
+import type { Billing } from "@/lib/billing";
 
 type Member = { id: number; name: string; email: string; role: string };
 
 export default function Team() {
   const { data: members, failed, reload: load } = useApi<Member[]>("/team");
+  const { data: billing } = useApi<Billing>("/billing/status");
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
+  const [limit, setLimit] = useState("");
 
   if (failed) return <p role="alert">Unable to load data.</p>;
   if (!members) return <p>Loading…</p>;
 
   async function invite() {
     setError("");
-    if (members && members.length >= 10) {
-      setError("Pendulum team has reached 10 members — you can't add more people.");
-      return;
+    setLimit("");
+    try {
+      await api("/team/invite", json({ email }));
+      setEmail("");
+      load();
+    } catch (err) {
+      if (err instanceof PlanLimitError) setLimit(err.message);
+      else setError(err instanceof Error ? err.message : "Invite failed. Please try again.");
     }
-    const r = await post("/team/invite", { email });
-    if (r) { setEmail(""); load(); } else setError("Invite failed — is the API running?");
   }
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div className="text-center">
         <h1 className="font-display text-4xl font-bold">Pendulum Team</h1>
-        <p className="text-ink/50 mt-1">Start inviting more team members now! ({members.length}/10 seats)</p>
+        <p className="text-ink/50 mt-1">Start inviting more team members now! ({members.length}{billing?.plan.max_members ? `/${billing.plan.max_members}` : ""} seats)</p>
       </div>
 
       <div className="flex gap-2">
@@ -40,7 +47,8 @@ export default function Team() {
         />
         <button onClick={invite} className="btn-accent">Invite</button>
       </div>
-      {error && <p className="text-sm text-red-500">{error}</p>}
+      {limit && <UpgradePrompt message={limit} />}
+      {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
 
       <div className="card divide-y divide-ink/5">
         {members.map((m) => (

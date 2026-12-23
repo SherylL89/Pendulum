@@ -10,9 +10,10 @@ import jwt
 from sqlalchemy import select, text
 
 import auth
+import billing
 import digest
 from db import SessionLocal
-from models import User
+from models import Tenant, User
 
 
 def _daily(data):
@@ -104,6 +105,8 @@ def deliver(cadence: digest.Cadence) -> dict:
     for tid in tenants:
         try:
             with SessionLocal(tenant_id=tid) as db:
+                if cadence not in billing.PLANS[db.get(Tenant, tid).plan]["digests"]:
+                    continue
                 users = db.execute(select(User.id, User.email).where(
                     User.password_hash.is_not(None), ~User.digest_unsubscribed).order_by(User.id)).all()
                 if not users:
