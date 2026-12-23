@@ -26,6 +26,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 
 import derived
 from db import SessionLocal
+from source_tracking import discover_vendors, record_attempt
 from models import ProductV2, RawFeedArchive, Source, SourceRun, Variant, VariantSnapshot
 
 USER_AGENT = "Pendulum/2.0 (+https://pendulum.app)"
@@ -421,6 +422,10 @@ def _store(source_id: int, feed: Feed, started_at: datetime) -> dict:
     with SessionLocal() as db:
         # The row lock serialises overlapping runs of a source (cron plus manual trigger).
         source = db.scalars(select(Source).filter_by(id=source_id).with_for_update()).one()
+
+        record_attempt(source, status, _now())
+        if source.platform == "shopify" and feed.products:
+            discover_vendors(db, source.id, (p.get("vendor") for p in feed.products if isinstance(p, dict)))
         if feed.robots_checked_at:
             source.robots_txt_checked_at = feed.robots_checked_at
         if feed.currency and source.currency == UNKNOWN_CURRENCY:

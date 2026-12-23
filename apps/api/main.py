@@ -18,6 +18,7 @@ import analytics
 import auth
 import catalog
 import onboarding
+import discovery
 import digest
 import digest_email
 import embeddings
@@ -49,6 +50,7 @@ app = FastAPI(title="Pendulum API", version="0.2.0")
 app.include_router(auth.router)
 app.include_router(signals.router)
 app.include_router(onboarding.router)
+app.include_router(discovery.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
 _origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
