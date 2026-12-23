@@ -50,7 +50,7 @@ synthesized: a failed scrape is logged and writes nothing, and missing sentiment
 | Image tagging (Find Similar upload) | Claude vision | `ANTHROPIC_API_KEY` |
 | Trend agent (gather → draft → verify → publish, retries) | Claude | `ANTHROPIC_API_KEY` |
 | Vector similarity search | pgvector + Voyage/OpenAI embeddings | `VECTOR_DATABASE_URL`, `VOYAGE_API_KEY` |
-| Agentic scraper (selector-free extraction) | Claude + httpx | `SCRAPE_SOURCES`, `ANTHROPIC_API_KEY` |
+| Daily collection (Shopify `/products.json`, v2 schema) | httpx, no AI | `SCRAPE_SOURCES` |
 | Newsletter inbox ingestion + classification | IMAP + Claude | `IMAP_HOST/USER/PASSWORD` |
 | Product images | Cloudflare R2 | `R2_*` |
 | Schedules (daily snapshot, 30-min IMAP, weekly trend) | APScheduler | `ENABLE_SCHEDULER=1` |
