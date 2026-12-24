@@ -38,6 +38,16 @@ class AuthTest(unittest.TestCase):
             cls.addClassCleanup(override.stop)
         command.upgrade(Config("alembic.ini"), "head")
         from main import app
+        # Earlier suites may have built the ASGI middleware before the test
+        # origins above were set. Rebuild only for this suite and restore it.
+        from fastapi.middleware.cors import CORSMiddleware
+        cors = next(m for m in app.user_middleware if m.cls is CORSMiddleware)
+        origins = patch.dict(cors.kwargs, allow_origins=auth.allowed_origins())
+        origins.start()
+        cls.addClassCleanup(origins.stop)
+        middleware = patch.object(app, "middleware_stack", None)
+        middleware.start()
+        cls.addClassCleanup(middleware.stop)
         cls.a, cls.b = TestClient(app), TestClient(app)
         cls.public = TestClient(app)
         for client, name in ((cls.a, "alice"), (cls.b, "bob")):

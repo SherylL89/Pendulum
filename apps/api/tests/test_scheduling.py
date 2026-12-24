@@ -35,7 +35,7 @@ def test_freshness(db, monkeypatch, capsys):
     monkeypatch.setattr(database, "SessionLocal", lambda: Session(db.bind))
     assert cli.main(["freshness"]) == 1  # empty inventory
     capsys.readouterr()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(hour=12)
     for name in ["blocked", "current", "just added", "missing", "old"]:
         db.add(Source(canonical_url=name, platform="shopify", currency="USD",
                       created_at=now - timedelta(hours=1 if name == "just added" else 100),
@@ -48,7 +48,13 @@ def test_freshness(db, monkeypatch, capsys):
         db.add(SourceRun(source_id=source.id, observed_on=at.date(), started_at=at,
                          completed_at=at, status=status, complete=status == "success", items_found=1))
     db.commit()
-    assert source_freshness(db, now) == [
+    def basic(row):
+        return {key: row[key] for key in ("source", "last_run", "overdue")}
+
+    health = source_freshness(db, now)
+    assert [r["runs_last_28d"] for r in health] == [1, 0, 0, 1]
+    assert health[-1]["consecutive_misses"] == 2  # one skipped day and a partial day
+    assert [basic(row) for row in health] == [
         {"source": "current", "last_run": now - timedelta(hours=26), "overdue": False},
         {"source": "just added", "last_run": None, "overdue": False},
         {"source": "missing", "last_run": None, "overdue": True},
@@ -64,7 +70,7 @@ def test_freshness(db, monkeypatch, capsys):
             monkeypatch.setattr(auth, "authenticate", lambda header, profile=profile: profile)
             res = client.get(path)
             assert res.status_code == status
-        assert res.json()[2] == {"source": "missing", "last_run": None, "overdue": True}
+        assert basic(res.json()[2]) == {"source": "missing", "last_run": None, "overdue": True}
     assert cli.main(["freshness"]) == 1
     assert json.loads(capsys.readouterr().out)["sources"][3]["overdue"]
     db.query(SourceRun).filter_by(status="success").update({"completed_at": now})

@@ -36,7 +36,8 @@ class SourceIn(BaseModel):
 
 
 def _health(db: Session, source_ids) -> dict[int, dict]:
-    """Collection health by source ID."""
+    """Collection health by source ID, with failure kind for the UI."""
+    from manual_refresh import _classify_error
     runs = select(SourceRun).where(SourceRun.source_id.in_(source_ids))
     newest = (select(SourceRun.source_id, func.max(SourceRun.observed_on).label("day"))
               .group_by(SourceRun.source_id).subquery())
@@ -45,12 +46,25 @@ def _health(db: Session, source_ids) -> dict[int, dict]:
     out = {}
     for source in db.scalars(select(Source).where(Source.id.in_(source_ids))):
         run, last_success = latest.get(source.id), as_utc(source.last_success)
+        last_run = None
+        if run:
+            error_msg = run.error_message or ""
+            last_run = {
+                "observed_on": run.observed_on,
+                "status": run.status,
+                "complete": run.complete,
+                "completed_at": as_utc(run.completed_at),
+                "items_found": run.items_found,
+                "pages_fetched": run.pages_fetched,
+                "error_kind": _classify_error(error_msg),
+            }
         out[source.id] = {
             "id": source.id, "url": source.canonical_url, "platform": source.platform, "status": source.status,
             "last_success": last_success,
             "overdue": source.status == "active" and is_overdue(last_success, source.created_at),
-            "last_run": run and {"observed_on": run.observed_on, "status": run.status,
-                                 "completed_at": as_utc(run.completed_at), "items_found": run.items_found},
+            "consecutive_failures": source.consecutive_failures,
+            "blocked_since": as_utc(source.blocked_since),
+            "last_run": last_run,
         }
     return out
 

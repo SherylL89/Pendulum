@@ -18,6 +18,8 @@ import random
 import re
 import socket
 import time
+from contextlib import contextmanager
+from threading import Lock
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -27,7 +29,7 @@ from curl_cffi import CurlOpt
 from curl_cffi.requests import Response, Session
 from curl_cffi.requests.exceptions import ConnectionError, RequestException
 from protego import Protego
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
 import derived
@@ -510,6 +512,38 @@ def _store(source_id: int, feed: Feed, started_at: datetime) -> dict:
 
 # ───────────────────────── orchestration ─────────────────────────
 
+_active_sources: set[int] = set()
+_active_guard = Lock()
+
+
+@contextmanager
+def _collection_slot(source_id):
+    """Keep cron and manual jobs from fetching the same feed simultaneously.
+
+    SQLite tests and local development use process-local exclusion. PostgreSQL
+    also coordinates separate processes. Closing the session ends the transaction
+    and releases its lock, even after a fetch error or process exit.
+    """
+    with _active_guard:
+        busy = source_id in _active_sources
+        if not busy:
+            _active_sources.add(source_id)
+    if busy:
+        yield False
+        return
+    try:
+        with SessionLocal() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                acquired = db.scalar(text("SELECT pg_try_advisory_xact_lock(1885695588, :source)"),
+                                     {"source": source_id})
+                yield acquired
+            else:
+                yield True
+    finally:
+        with _active_guard:
+            _active_sources.discard(source_id)
+
+
 def _collect(cfg: dict) -> dict:
     started_at = _now()
     source_id, platform, status, currency = _ensure_source(cfg)
@@ -521,6 +555,14 @@ def _collect(cfg: dict) -> dict:
         return _store(source_id, Feed(error=f"unsupported platform {platform!r}: only Shopify "
                                             "/products.json feeds can be collected"), started_at)
 
+    with _collection_slot(source_id) as acquired:
+        if not acquired:
+            return {"status": "skipped", "complete": False, "items": 0, "pages": 0,
+                    "error": "Collection already in progress", "kept_earlier_run": True}
+        return _collect_feed(cfg, source_id, currency, started_at)
+
+
+def _collect_feed(cfg, source_id, currency, started_at):
     feed = fetch_feed(canonical_url(cfg["url"]), want_currency=currency == UNKNOWN_CURRENCY)
     if currency == UNKNOWN_CURRENCY and not feed.currency:
         print(f"WARNING: currency of {cfg['url']} is unknown; set \"currency\" in SCRAPE_SOURCES")
