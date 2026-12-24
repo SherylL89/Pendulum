@@ -9,7 +9,7 @@ import TopBar from "@/components/TopBar";
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [menu, setMenu] = useState(false);
-  const compact = ["/markdowns", "/matches", "/compare", "/reports"].includes(path);
+  const compact = ["/markdowns", "/matches", "/compare", "/reports", "/assortment", "/newsletters", "/feeds", "/sentiment", "/forecast"].includes(path);
   if (path === "/onboarding" || path === "/login" || path === "/register" || path === "/invite") return children;
   return (
     <div className="flex min-h-screen">

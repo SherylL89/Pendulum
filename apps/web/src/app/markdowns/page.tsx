@@ -112,6 +112,36 @@ type ProductList = {
   items: ProductT[];
 };
 
+// ─── attribute breakdown types ────────────────────────────────────────────────
+
+type AttributeRow = {
+  value: string;
+  count: number;
+  advertised: number;
+  advertised_pct: number;
+  avg_discount_pct: number | null;
+  median_eligible_price: number | null;
+  currency: string | null;
+  currencies: string[];
+  missing_compare: number;
+  small_sample: boolean;
+};
+
+type AttributeBreakdown = {
+  attribute: string;
+  tracking: Tracking;
+  lookback_days: number;
+  total_eligible: number;
+  classified: number;
+  coverage_pct: number;
+  attribute_covered: number;
+  attribute_coverage_pct: number;
+  attribute_missing: number;
+  unclassified: number;
+  note: string;
+  rows: AttributeRow[];
+};
+
 // ─── constants ───────────────────────────────────────────────────────────────
 
 const PALETTE = ["#4633E8", "#2DD4BF", "#FB7185", "#FBBF24", "#8B5CF6", "#64748B"];
@@ -128,6 +158,26 @@ const SORTS = [
   { key: "discount", label: "Highest discount" },
   { key: "drop", label: "Biggest price drop" },
   { key: "demand", label: "Most in demand" },
+];
+
+const ATTRIBUTE_DIMS = [
+  { key: "Kind", label: "Garment type" },
+  { key: "Length", label: "Length" },
+  { key: "Fit", label: "Fit" },
+  { key: "Material", label: "Material" },
+  { key: "Color", label: "Color" },
+  { key: "Neck", label: "Neckline" },
+  { key: "Sleeve", label: "Sleeve" },
+  { key: "Pattern", label: "Pattern" },
+  { key: "Detail", label: "Design detail" },
+  { key: "Style", label: "Style" },
+];
+
+// Garment types that the kind_filter dropdown offers
+const GARMENT_KINDS = [
+  "Dress", "Skirt", "Jeans", "Joggers", "Leggings", "Trousers", "Shorts",
+  "Blouse", "Cardigan", "Hoodie", "Shirt", "Sweater", "Sweatshirt",
+  "T-shirt", "Tank", "Top", "Coat", "Jacket", "Blazer", "Vest", "Jumpsuit",
 ];
 
 const PAGE = 50;
@@ -366,6 +416,113 @@ function StoreTable({ rows }: { rows: StoreRow[] }) {
   );
 }
 
+// ─── attribute breakdown components ──────────────────────────────────────────
+
+function AttributeRows({
+  rows,
+  selected,
+  onSelect,
+  dimLabel,
+}: {
+  rows: AttributeRow[];
+  selected: string | null;
+  onSelect: (value: string | null) => void;
+  dimLabel: string;
+}) {
+  if (!rows.length) return <NoData msg={`No ${dimLabel.toLowerCase()} data for these filters`} />;
+  const max = Math.max(...rows.map((r) => r.advertised_pct), 1);
+  return (
+    <ul className="space-y-2">
+      {rows.slice(0, 12).map((r) => (
+        <li
+          key={r.value}
+          className={`cursor-pointer rounded-lg px-3 py-2 transition-colors ${
+            selected === r.value
+              ? "bg-accent/10 ring-1 ring-accent/40"
+              : "hover:bg-ink/4"
+          }`}
+          role="button"
+          aria-pressed={selected === r.value}
+          tabIndex={0}
+          onClick={() => onSelect(selected === r.value ? null : r.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onSelect(selected === r.value ? null : r.value);
+            }
+          }}
+        >
+          <div className="flex justify-between text-sm mb-1 gap-2">
+            <span className="font-medium truncate flex-1">
+              {r.value}
+              {r.small_sample && (
+                <span className="ml-1.5 text-[10px] text-amber-600 font-normal">
+                  n={r.count}
+                </span>
+              )}
+            </span>
+            <span className="tabular-nums text-ink/60 shrink-0">
+              {r.advertised}/{r.count} ({r.advertised_pct}%)
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-ink/8 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-accent transition-all"
+              style={{ width: `${(r.advertised_pct / max) * 100}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap justify-between text-[11px] text-ink/40 mt-0.5 gap-x-3">
+            <span>
+              {r.avg_discount_pct != null
+                ? `Avg ${r.avg_discount_pct}% off (discounted only)`
+                : "No advertised discounts"}
+            </span>
+            {r.median_eligible_price != null ? (
+              <span>
+                Median {formatPrice(r.median_eligible_price, r.currency ?? null)}{" "}
+                {r.currency}
+              </span>
+            ) : r.currencies.length > 1 ? (
+              <span>Mixed currencies — median not shown</span>
+            ) : <span>Median needs a shared verified market</span>}
+          </div>
+          {r.missing_compare > 0 && (
+            <div className="text-[11px] text-ink/30 mt-0.5">
+              {r.missing_compare} without comparison price
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function AttributeCoverage({
+  d,
+  dimLabel,
+}: {
+  d: AttributeBreakdown;
+  dimLabel: string;
+}) {
+  return (
+    <p className="text-xs text-ink/50 leading-relaxed">
+      {d.classified} of {d.total_eligible} eligible products classified by fashion_rules
+      ({d.coverage_pct}%). Of those, {d.attribute_covered} carry a{" "}
+      {dimLabel.toLowerCase()} attribute ({d.attribute_coverage_pct}%).
+      {d.attribute_missing > 0 && (
+        <> {d.attribute_missing} classified without {dimLabel.toLowerCase()}.</>
+      )}
+      {d.unclassified > 0 && (
+        <> {d.unclassified} not recognised (accessories, non-garments, unsupported types).</>
+      )}
+      {" "}Median price is null when a group spans multiple currencies.
+      {d.rows.some((r) => r.small_sample) && (
+        <> Values with n&lt;5 are flagged but not excluded.</>
+      )}
+    </p>
+  );
+}
+
 // ─── product list ────────────────────────────────────────────────────────────
 
 function ProductRow({ p }: { p: ProductT }) {
@@ -454,6 +611,11 @@ export default function MarkdownsPage() {
   const [onlyDrops, setOnlyDrops] = useState(false);
   const [offset, setOffset] = useState(0);
 
+  // Attribute breakdown state
+  const [attrDim, setAttrDim] = useState("Kind");
+  const [attrValue, setAttrValue] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState("");
+
   // Summary (aggregate + filter options)
   const summaryQ = new URLSearchParams({ days: String(days) });
   if (category) summaryQ.set("category", category);
@@ -469,7 +631,16 @@ export default function MarkdownsPage() {
     if (summary && !category) setFilterOpts(summary.filters);
   }, [summary, category]);
 
-  // Product list
+  // Attribute breakdown
+  const attrQ = new URLSearchParams({ attribute: attrDim, days: String(days) });
+  if (category) attrQ.set("category", category);
+  if (sourceId) attrQ.set("source_id", sourceId);
+  if (kindFilter && attrDim !== "Kind") attrQ.set("kind_filter", kindFilter);
+  const { data: attrBreakdown, failed: attrFailed } = useApi<AttributeBreakdown>(
+    `/attribute-markdowns?${attrQ}`
+  );
+
+  // Product list — switches to attribute endpoint when a value is selected
   const prodQ = new URLSearchParams({
     days: String(days),
     sort,
@@ -481,7 +652,24 @@ export default function MarkdownsPage() {
   if (scope !== "eligible") prodQ.set(scope, "true");
   if (onlyAdv) prodQ.set("only_advertised", "true");
   if (onlyDrops) prodQ.set("only_drops", "true");
-  const { data: products, failed: productsFailed } = useApi<ProductList>(`/markdowns/products?${prodQ}`);
+
+  const attrProdQ = new URLSearchParams({
+    attribute: attrDim,
+    value: attrValue ?? "",
+    days: String(days),
+    sort,
+    limit: String(PAGE),
+    offset: String(offset),
+  });
+  if (category) attrProdQ.set("category", category);
+  if (sourceId) attrProdQ.set("source_id", sourceId);
+  if (kindFilter && attrDim !== "Kind") attrProdQ.set("kind_filter", kindFilter);
+
+  const productsUrl = attrValue
+    ? `/attribute-markdowns/products?${attrProdQ}`
+    : `/markdowns/products?${prodQ}`;
+
+  const { data: products, failed: productsFailed } = useApi<ProductList>(productsUrl);
 
   const resetFilters = () => {
     setCategory("");
@@ -490,13 +678,28 @@ export default function MarkdownsPage() {
     setOnlyAdv(false);
     setOnlyDrops(false);
     setOffset(0);
+    setAttrValue(null);
   };
-  const hasFilters = !!(scope !== "eligible" || category || sourceId || onlyAdv || onlyDrops);
+  const hasFilters = !!(scope !== "eligible" || category || sourceId || onlyAdv || onlyDrops || attrValue);
 
   const setDaysAndReset = (d: number) => {
     setDays(d);
     setOffset(0);
+    setAttrValue(null);
   };
+
+  const handleAttrValueSelect = (value: string | null) => {
+    setAttrValue(value);
+    setOffset(0);
+  };
+
+  const handleAttrDimChange = (dim: string) => {
+    setAttrDim(dim);
+    setAttrValue(null);
+    setOffset(0);
+  };
+
+  const attrDimLabel = ATTRIBUTE_DIMS.find((a) => a.key === attrDim)?.label ?? attrDim;
 
   const d = summary;
 
@@ -629,9 +832,106 @@ export default function MarkdownsPage() {
             <StoreTable rows={d.by_store} />
           </Card>
 
+          {/* ── Attribute Breakdown ── */}
+          <section className="space-y-4">
+            <div>
+              <h2 className="font-display text-2xl font-bold">By Attribute</h2>
+              <p className="mt-1 text-sm text-ink/60 max-w-2xl">
+                Advertised discount share and median eligible price by fashion attribute.
+                Classified using deterministic keyword rules — no AI tokens.
+                Click a row to filter the product drilldown below.
+              </p>
+            </div>
+
+            {/* Attribute dimension selector */}
+            <div className="flex flex-wrap gap-1">
+              {ATTRIBUTE_DIMS.map((a) => (
+                <button
+                  key={a.key}
+                  aria-pressed={attrDim === a.key}
+                  onClick={() => handleAttrDimChange(a.key)}
+                  className={chip(attrDim === a.key)}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Kind filter (not shown when attribute is already Kind) */}
+            {attrDim !== "Kind" && (
+              <div className="flex items-center gap-3">
+                <Select
+                  label="All garment types"
+                  value={kindFilter}
+                  options={GARMENT_KINDS.map((k) => ({ value: k, label: k }))}
+                  onChange={(v) => { setKindFilter(v); setAttrValue(null); }}
+                />
+                <span className="text-xs text-ink/40">
+                  Filter to one garment type for more comparable results
+                </span>
+              </div>
+            )}
+
+            {attrFailed && (
+              <p role="alert" className="text-sm">Unable to load attribute data.</p>
+            )}
+            {!attrBreakdown && !attrFailed && (
+              <div className="card p-5 animate-pulse h-32" />
+            )}
+
+            {attrBreakdown && attrBreakdown.total_eligible === 0 && (
+              <div className="card p-6 text-sm text-ink/60">
+                No eligible products to classify.
+              </div>
+            )}
+
+            {attrBreakdown && attrBreakdown.total_eligible > 0 && (
+              <>
+                <AttributeCoverage d={attrBreakdown} dimLabel={attrDimLabel} />
+
+                {attrBreakdown.rows.length === 0 ? (
+                  <div className="card p-6 text-sm text-ink/60">
+                    No products carry a {attrDimLabel.toLowerCase()} attribute in this selection.
+                    {kindFilter && attrDim !== "Kind" && (
+                      <> Try removing the garment type filter.</>
+                    )}
+                  </div>
+                ) : (
+                  <Card
+                    title={`Advertised discount by ${attrDimLabel.toLowerCase()}`}
+                    hint="Click a row to filter the product drilldown"
+                  >
+                    <AttributeRows
+                      rows={attrBreakdown.rows}
+                      selected={attrValue}
+                      onSelect={handleAttrValueSelect}
+                      dimLabel={attrDimLabel}
+                    />
+                  </Card>
+                )}
+              </>
+            )}
+          </section>
+
           {/* Product drill-down */}
           <section className="space-y-3">
             <h2 className="font-display text-2xl font-bold">Product Drill-Down</h2>
+
+            {/* Attribute filter indicator */}
+            {attrValue && (
+              <div className="flex items-center gap-2 text-sm">
+                <span className="chip bg-accent/10 border-accent/20 text-accent font-medium">
+                  {attrDimLabel}: {attrValue}
+                </span>
+                <button
+                  onClick={() => handleAttrValueSelect(null)}
+                  className="text-ink/50 hover:text-ink text-xs underline"
+                  aria-label="Clear attribute filter"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
 
             {/* Filter bar */}
             <div className="flex flex-wrap items-center gap-3">
@@ -663,31 +963,35 @@ export default function MarkdownsPage() {
                   }))}
                   onChange={(v) => { setSourceId(v); setOffset(0); }}
                 />
-                <select className="border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white" aria-label="Listing scope" value={scope}
-                  onChange={e => { setScope(e.target.value); setOnlyAdv(false); setOnlyDrops(false); setOffset(0); }}>
-                  <option value="eligible">Eligible products</option>
-                  <option value="missing_compare">Missing comparison price</option>
-                  <option value="all_listings">All listings</option>
-                </select>
-                <label className="flex items-center gap-1.5 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={scope === "missing_compare"}
-                    checked={onlyAdv}
-                    onChange={(e) => { setOnlyAdv(e.target.checked); setOffset(0); }}
-                    className="accent-ink"
-                  />
-                  Advertised only
-                </label>
-                <label className="flex items-center gap-1.5 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={onlyDrops}
-                    onChange={(e) => { setOnlyDrops(e.target.checked); setOffset(0); }}
-                    className="accent-ink"
-                  />
-                  Drops only
-                </label>
+                {!attrValue && (
+                  <>
+                    <select className="border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white" aria-label="Listing scope" value={scope}
+                      onChange={e => { setScope(e.target.value); setOnlyAdv(false); setOnlyDrops(false); setOffset(0); }}>
+                      <option value="eligible">Eligible products</option>
+                      <option value="missing_compare">Missing comparison price</option>
+                      <option value="all_listings">All listings</option>
+                    </select>
+                    <label className="flex items-center gap-1.5 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={scope === "missing_compare"}
+                        checked={onlyAdv}
+                        onChange={(e) => { setOnlyAdv(e.target.checked); setOffset(0); }}
+                        className="accent-ink"
+                      />
+                      Advertised only
+                    </label>
+                    <label className="flex items-center gap-1.5 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlyDrops}
+                        onChange={(e) => { setOnlyDrops(e.target.checked); setOffset(0); }}
+                        className="accent-ink"
+                      />
+                      Drops only
+                    </label>
+                  </>
+                )}
                 {hasFilters && (
                   <button onClick={resetFilters} className="text-sm text-accentDark hover:underline">
                     Clear filters
@@ -696,7 +1000,16 @@ export default function MarkdownsPage() {
               </div>
             </div>
 
-            {products && <p className="text-sm text-ink/60">{products.total} matching listings</p>}
+            {products && (
+              <p className="text-sm text-ink/60">
+                {products.total} matching listings
+                {attrValue && (
+                  <span className="text-ink/40">
+                    {" "}with {attrDimLabel.toLowerCase()} = {attrValue}
+                  </span>
+                )}
+              </p>
+            )}
             {productsFailed && <p role="alert" className="text-sm">Unable to load products.</p>}
             {!products && !productsFailed && (
               <div className="card p-5 animate-pulse h-24" />

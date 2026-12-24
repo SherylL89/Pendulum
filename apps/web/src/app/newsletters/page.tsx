@@ -4,6 +4,9 @@ import { useState } from "react";
 import PdfButton from "@/components/PdfButton";
 import { post } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import CampaignCalendar from "./CampaignCalendar";
+import InboxControls from "./InboxControls";
+import { useCurrentUser } from "@/lib/auth";
 
 type Message = { id: number; brand: string; subject: string; kind: string; received_at: string; read: boolean };
 type Inbox = { brands: string[]; kinds: string[]; items: Message[]; has_more: boolean };
@@ -21,6 +24,8 @@ function Content({ id }: { id: number }) {
 }
 
 export default function Newsletters() {
+  const user = useCurrentUser();
+  const [calendar, setCalendar] = useState(false);
   const [filters, setFilters] = useState(empty);
   const [offset, setOffset] = useState(0);
   const [open, setOpen] = useState<number>();
@@ -47,6 +52,17 @@ export default function Newsletters() {
   return (
     <div className="space-y-6">
       <h1 className="font-display text-4xl font-bold">Newsletters</h1>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Newsletter view">
+        <button className={calendar ? "btn" : "btn-accent"} aria-pressed={!calendar} onClick={() => setCalendar(false)}>Inbox</button>
+        <button className={calendar ? "btn-accent" : "btn"} aria-pressed={calendar} onClick={() => setCalendar(true)}>Campaign calendar</button>
+      </div>
+      {calendar ? <CampaignCalendar /> : <>
+      {user.role === "admin" && <InboxControls refresh={() => {
+        setOffset(0);
+        setOpen(undefined);
+        reload();
+        window.dispatchEvent(new Event("newsletter-read"));
+      }} />}
       <div className="card p-5 space-y-4 text-sm font-medium">
         <input type="search" className="field" aria-label="Search subject and content" placeholder="Search subjects and message content…"
           value={filters.search} onChange={e => update({ ...filters, search: e.target.value })} />
@@ -73,8 +89,7 @@ export default function Newsletters() {
         !data ? <p>Loading newsletters…</p> : !data.items.length ? data.brands.length ? <p>No matches. Try clearing your filters.</p> :
         <div className="card p-6 space-y-2">
           <h2 className="font-semibold text-lg">Track campaigns in your inbox</h2>
-          <p className="text-sm text-ink/70">Newsletters arrive separately from store refreshes. Connect a dedicated inbox and subscribe it to the brands you follow.</p>
-          <div className="border-t border-ink/10 pt-4 !mt-5 text-sm"><span className="chip mr-3">Example · Promotion</span>Weekend edit — 20% off knitwear</div>
+          <p className="text-sm text-ink/70">No newsletters yet. The calendar analyzes saved messages separately from store refreshes.</p>
         </div> :
         <div className="card divide-y divide-ink/10">
           {data.items.map(m => (
@@ -99,6 +114,7 @@ export default function Newsletters() {
         {offset > 0 && <button className="btn" onClick={() => setOffset(offset - 60)}>Newer</button>}
         {data?.has_more && <button className="btn ml-auto" onClick={() => setOffset(offset + 60)}>Older</button>}
       </div>
+      </>}
     </div>
   );
 }

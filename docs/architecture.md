@@ -1,6 +1,6 @@
 # Pendulum Architecture
 
-Updated: Build 3 · December 2026
+Updated for Builds 4, 5, 6A, 7A and 9A · December 2026
 
 ---
 
@@ -245,6 +245,28 @@ The local run used Python 3.14.3 and SQLAlchemy 2.0.59. Seeds 42, 43 and 44 rota
 Matched 20-store responses agreed at all 30 checkpoints. Pro rejected source 21 with HTTP 402 and Enterprise accepted it. In each final 50-store replay the winning 60% cut came from store 48, 49 or 50. Ten products fell, five appeared and five were explicitly omitted. API regressions separately cover the pilot, stock substitutions, comparison-price-only changes, partial days, stale observations, tenant isolation, evidence mutation and a 30th-row winner.
 
 These are synthetic feasibility results. They do not establish Enterprise buyer value or hosted throughput. PostgreSQL replay, real pilot coverage, partner and campaign data, manual blind scoring, broader event-class controls, timed worksheet comparisons and AI quality remain unverified. The goals of at least 90% precision in the top five, 80% eligible-event recall and a 25% improvement in median decision time have not been measured. The ten-point expansion recall gate and shared-panel precision safeguard remain open.
+
+## Assortment and lifecycle
+
+The Assortment page queries `GET /assortment` using active watchlist membership. Each retailer product counts as one style. Color names are normalized within each style and sizes are counted as variants. The latest complete date anchors the current selection. Share changes use stores present on both comparison dates. The baseline date maximizes matched stores within the requested period and favors the longer interval on ties. Price summaries require fresh offers and a verified market and currency.
+
+The query examines up to 90 days of observations with 28 additional days for baseline checks. A new style needs 28 complete prior dates and a second sighting. Missing listings may return. Neither first observation nor disappearance proves a launch or discontinuation. A gap or change of tracked variant ends price follow-up. Time to first cut is measured among observed cuts, with incomplete follow-up reported separately.
+
+## Campaign calendar and inbox
+
+Newsletters loads `/campaigns` and `/campaigns/{message_id}` from the tenant's stored messages. Reminder grouping uses a seven-day window. A price coincidence requires an exact, unique product link and comparable consecutive variant prices near receipt. It cannot establish promotion impact or sales.
+
+The [inbox guide](newsletter-inbox.md) covers administrator connection tests and manual polling. Migration 0014 stores per-tenant receipt identities alongside newsletter writes for safe retries. IMAP settings stay on the server. Mailbox provisioning, subscriptions, live verification and scheduled polling are separate operational work.
+
+## Attribute markdowns
+
+The Markdowns page uses `/attribute-markdowns` and its product drilldown to classify eligible products with the same vocabulary as Style matches. Discount shares include all eligible group members. Average discount includes only discounted items. A median requires one currency and, for multiple stores, a single verified market. Classification coverage and missing comparison prices remain visible.
+
+## Local previews and forecasting
+
+The signed-in web app processes [retailer feeds](retailer-feeds.md) and [review sentiment](sentiment.md) in browser memory. Neither preview publishes imported rows to the catalog. Supplier rights and merchant authorization require independent verification.
+
+The [forecast sandbox](forecast.md) runs entirely on synthetic data. Changing promotion or receipt assumptions recalculates a scenario in the browser. No live sales data, inventory updates or purchase orders are involved.
 
 ## Decision log
 

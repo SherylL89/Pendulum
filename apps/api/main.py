@@ -14,6 +14,9 @@ from sqlalchemy.orm import Session
 
 import ai
 import analytics
+import assortment
+import attribute_markdowns
+import campaigns
 import auth
 import billing
 import calibration
@@ -56,6 +59,9 @@ _startup()
 app = FastAPI(title="Pendulum API", version="0.2.0")
 
 app.include_router(auth.router)
+app.include_router(assortment.router)
+app.include_router(attribute_markdowns.router)
+app.include_router(campaigns.router)
 app.include_router(shopify_oauth.router)
 app.include_router(calibration.router)
 app.include_router(signals.router)
@@ -366,21 +372,39 @@ class NewsletterIn(BaseModel):
     subject: str
     body: str = ""
     brand: str | None = None
+    message_id: str | None = None
 
 
 @app.post("/newsletters/ingest")
-def ingest_newsletter(item: NewsletterIn):
-    """Webhook / manual intake — classified by Claude (keyword fallback keyless)."""
-    nid = newsletter_ingest.ingest_one(item.brand, item.subject, item.body)
+def ingest_newsletter(item: NewsletterIn, tenant_id: int = Depends(auth.current_tenant)):
+    """Authenticated manual intake. Use a stable message_id for retryable delivery."""
+    try:
+        nid = newsletter_ingest.ingest_one(item.brand, item.subject, item.body,
+                                            tenant_id=tenant_id, message_id=item.message_id)
+    except newsletter_ingest.InboxError as error:
+        raise HTTPException(error.status, str(error)) from None
     return {"id": nid}
 
 
+@app.get("/newsletters/inbox/status")
+def inbox_status(admin: auth.Profile = Depends(auth.require_admin)):
+    return newsletter_ingest.inbox_status(admin.tenant_id)
+
+
+@app.post("/newsletters/inbox/test")
+def test_inbox(admin: auth.Profile = Depends(auth.require_admin)):
+    try:
+        return newsletter_ingest.test_inbox(admin.tenant_id)
+    except newsletter_ingest.InboxError as error:
+        raise HTTPException(error.status, str(error)) from None
+
+
 @app.post("/newsletters/poll")
-def poll_inbox(tenant_id: int = Depends(auth.current_tenant)):
-    """Trigger an IMAP poll of the configured newsletter inbox."""
-    if str(tenant_id) != os.getenv("INBOX_TENANT_ID"):
-        raise HTTPException(403, "No inbox configured for tenant")
-    return {"ingested": newsletter_ingest.poll_imap()}
+def poll_inbox(admin: auth.Profile = Depends(auth.require_admin)):
+    try:
+        return newsletter_ingest.poll_report(admin.tenant_id)
+    except newsletter_ingest.InboxError as error:
+        raise HTTPException(error.status, str(error)) from None
 
 
 @app.get("/newsletters/{nid}/pdf")
