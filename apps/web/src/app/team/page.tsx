@@ -1,12 +1,13 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { api, json, request } from "@/lib/api";
+import UpgradePrompt from "@/components/UpgradePrompt";
+import { api, json, PlanLimitError, request } from "@/lib/api";
 import { useCurrentUser } from "@/lib/auth";
+import type { Billing } from "@/lib/billing";
 import { useApi } from "@/lib/useApi";
 
 type Member = { id: number; name: string; email: string; role: string; pending: boolean };
-const SEATS = 10;
 const ROLES = [
   { value: "admin", label: "Admin" },
   { value: "member", label: "Member" },
@@ -16,20 +17,24 @@ const ROLES = [
 export default function Team() {
   const user = useCurrentUser();
   const { data: members, failed, setData, reload } = useApi<Member[]>("/team");
+  const { data: billing } = useApi<Billing>("/billing/status");
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [limit, setLimit] = useState("");
   const [notice, setNotice] = useState("");
   const isAdmin = user.role === "admin";
 
   async function act(action: () => Promise<void>) {
     setBusy(true);
     setError("");
+    setLimit("");
     setNotice("");
     try {
       await action();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Please try again.");
+      if (err instanceof PlanLimitError) setLimit(err.message);
+      else setError(err instanceof Error ? err.message : "Please try again.");
     } finally {
       setBusy(false);
     }
@@ -64,7 +69,9 @@ export default function Team() {
         <h1 className="font-display text-4xl font-bold">Team</h1>
         <p className="mt-2 text-sm text-ink/60">
           Admins manage the team, members can edit, viewers can only look.
-          {members && ` ${members.length} of ${SEATS} seats used.`}
+          {members && billing && (billing.plan.max_members === null
+            ? ` ${members.length} ${members.length === 1 ? "seat" : "seats"} used.`
+            : ` ${members.length} of ${billing.plan.max_members} seats used.`)}
         </p>
       </div>
 
@@ -77,6 +84,7 @@ export default function Team() {
           <button disabled={busy} className="btn-accent !py-3 disabled:opacity-50">Send invite</button>
         </form>
       )}
+      {limit && <UpgradePrompt message={limit} />}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {notice && <p role="status" className="text-sm text-emerald-700">{notice}</p>}
 

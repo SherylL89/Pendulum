@@ -14,12 +14,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import auth
+import billing
 import digest_email
 from db import SessionLocal, get_db
-from models import Collection, Preference, Tenant, User
+from models import Collection, Preference, User
 
 router = APIRouter(prefix="/team")
-MAX_MEMBERS = 10
 INVITE_DAYS = 7
 
 
@@ -66,19 +66,19 @@ def team(db: Session = Depends(get_db)):
 def invite(body: Invite, user: auth.Profile = Depends(auth.current_user), db: Session = Depends(get_db)):
     """Inviting someone who has not accepted yet sends the email again."""
     email = body.email.lower()
-    tenant = db.get(Tenant, user.tenant_id, with_for_update=True)  # serialises the seat count
+    tenant = billing.lock_tenant(db, user.tenant_id)
     member = db.scalar(select(User).filter_by(email=email))
     if member and member.password_hash:
         raise HTTPException(409, "This person is already on your team.")
     if not member:
-        if db.scalar(select(func.count(User.id))) >= MAX_MEMBERS:
-            raise HTTPException(400, f"Your team has reached its limit of {MAX_MEMBERS} members.")
+        before = billing.usage(db, tenant.id)["members"]
         member = User(name=body.name.strip() or email.split("@")[0][:120], email=email, role="member")
         db.add(member)
         try:
             db.flush()
         except IntegrityError:  # emails are unique across tenants
             raise HTTPException(409, "This email already belongs to another Pendulum account.") from None
+        billing.enforce_limit(db, tenant, "members", before)
     user_id, company = member.id, tenant.company
     db.commit()
     return {"id": user_id, "email": email,
@@ -107,7 +107,7 @@ def accept(body: Acceptance) -> auth.Profile:
 
 def _member(db: Session, tenant_id: int, user_id: int, *, stays_admin: bool) -> User:
     """Load a member for a change that must leave the team with an admin who can log in."""
-    db.get(Tenant, tenant_id, with_for_update=True)  # two admins must not demote each other at once
+    billing.lock_tenant(db, tenant_id)  # two admins must not demote each other at once
     member = db.scalar(select(User).filter_by(id=user_id))
     if not member:
         raise HTTPException(404, "Team member not found.")

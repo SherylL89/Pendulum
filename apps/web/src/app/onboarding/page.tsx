@@ -3,7 +3,8 @@
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import Logo from "@/components/Logo";
-import { api, json } from "@/lib/api";
+import UpgradePrompt from "@/components/UpgradePrompt";
+import { api, json, PlanLimitError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/useApi";
 
@@ -34,13 +35,15 @@ function SetupForm({ initial }: { initial: Setup }) {
   const [categories, setCategories] = useState(initial.categories.filter(c => CATEGORIES.includes(c)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [limit, setLimit] = useState("");
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setLimit("");
     const urls = stores.trim().split(/\s+/).filter(Boolean);
     if (step === 1 && !company.trim()) return setError("Enter your company name.");
-    if (step === 2 && (urls.length > 20 || urls.some(url => !/^https?:\/\//i.test(url)))) {
-      return setError("Enter up to 20 store URLs beginning with https:// or http://.");
+    if (step === 2 && urls.some(url => !/^https?:\/\//i.test(url))) {
+      return setError("Enter store URLs beginning with https:// or http://.");
     }
     if (step === 3 && !categories.length) return setError("Choose at least one category.");
     const path = ["company", "competitors", "categories", "complete"][step - 1];
@@ -53,7 +56,8 @@ function SetupForm({ initial }: { initial: Setup }) {
       if (result.step === 5) router.replace("/dashboard");
       else setStep(result.step);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save. Please try again.");
+      if (err instanceof PlanLimitError) setLimit(err.message);
+      else setError(err instanceof Error ? err.message : "Unable to save. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -105,10 +109,11 @@ function SetupForm({ initial }: { initial: Setup }) {
             <p><strong>In two weeks</strong>, daily observations will let you compare price changes, new arrivals and availability over time.</p>
           </>}
         </fieldset>
+        {limit && <UpgradePrompt message={limit} />}
         {error && <p role="alert" className="text-sm text-red-700 break-words">{error}</p>}
         <div className="flex justify-between gap-3">
           {step > 1 && <button type="button" className="btn" disabled={busy}
-            onClick={() => { setError(""); setStep(step - 1); }}>Back</button>}
+            onClick={() => { setError(""); setLimit(""); setStep(step - 1); }}>Back</button>}
           <button disabled={busy} className="btn-accent ml-auto disabled:opacity-50">
             {busy ? "Saving…" : step === 4 ? "Go to dashboard" : step === 2 && stores.trim() ? "Check and save stores" : "Save and continue"}
           </button>

@@ -12,7 +12,7 @@ import cli
 import digest
 import digest_email
 from db import SessionLocal
-from models import Source, SourceRun, Watchlist, WatchlistSource
+from models import Source, SourceRun, Tenant, Watchlist, WatchlistSource
 
 
 @pytest.fixture
@@ -96,6 +96,12 @@ def test_preview_send_and_opt_out(watched, monkeypatch, capsys):
     assert public.get(link).status_code == 200
     assert public.post(link + "bad").status_code == 400
     capsys.readouterr()
+    assert cli.main(["digest-daily"]) == 0
+    assert json.loads(capsys.readouterr().out)["sent"] == 0  # Free is weekly only
+    tid = login.json()["tenant_id"]
+    with SessionLocal(tenant_id=tid) as db:
+        db.get(Tenant, tid).plan = "pro"
+        db.commit()
     assert cli.main(["digest-daily"]) == 0
     assert json.loads(capsys.readouterr().out)["sent"] == 1
     assert public.post(link).status_code == 200

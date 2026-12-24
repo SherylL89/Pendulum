@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+import billing
 from auth import Profile, current_user
 from db import get_db
 from models import Preference, Source, Tenant, Watchlist, WatchlistSource
@@ -18,7 +19,7 @@ class Company(BaseModel):
 
 
 class Competitors(BaseModel):
-    urls: list[HttpUrl] = Field(max_length=20)
+    urls: list[HttpUrl] = Field(max_length=1000)  # the plan sets the real limit
 
 
 class Categories(BaseModel):
@@ -56,7 +57,8 @@ def competitors(body: Competitors, user: Profile = Depends(current_user), db: Se
     if missing:
         raise HTTPException(422, "We can’t track these stores yet: " + ", ".join(missing))
 
-    tenant = db.get(Tenant, user.tenant_id, with_for_update=True)
+    tenant = billing.lock_tenant(db, user.tenant_id)
+    before = billing.usage(db, tenant.id)["sources"]
     watch = db.scalar(select(Watchlist).filter_by(active=True).order_by(Watchlist.id))
     if not watch and urls:
         watch = Watchlist()
@@ -74,6 +76,8 @@ def competitors(body: Competitors, user: Profile = Depends(current_user), db: Se
         existing = set(db.scalars(select(WatchlistSource.source_id).filter_by(watchlist_id=watch.id)))
         db.add_all(WatchlistSource(watchlist_id=watch.id, source_id=sid)
                    for sid in sources.values() if sid not in existing)
+        db.flush()
+        billing.enforce_limit(db, tenant, "sources", before)
     pref.competitors = urls
     tenant.setup_step = 3
     db.commit()

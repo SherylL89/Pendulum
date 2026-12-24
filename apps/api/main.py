@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 import ai
 import analytics
 import auth
+import billing
 import catalog
 import onboarding
 import discovery
@@ -54,12 +55,11 @@ app.include_router(onboarding.router)
 app.include_router(team.router)
 app.include_router(watchlists.router)
 app.include_router(discovery.router)
+app.include_router(billing.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
-_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
-            if o.strip() and "*" not in o]
 app.add_middleware(
-    CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    CORSMiddleware, allow_origins=auth.allowed_origins(), allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
 )
 

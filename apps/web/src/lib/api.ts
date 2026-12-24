@@ -2,6 +2,9 @@ import { logout, SESSION } from "./session";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+/** The tenant's plan limit was reached. The message names the upgrade. */
+export class PlanLimitError extends Error {}
+
 export async function request(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   const token = localStorage.getItem(SESSION);
@@ -10,6 +13,7 @@ export async function request(path: string, init?: RequestInit) {
   if (res.status === 401 && token && token === localStorage.getItem(SESSION)) logout();
   if (!res.ok) {
     const detail = (await res.json().catch(() => null))?.detail;
+    if (res.status === 402) throw new PlanLimitError(detail);
     throw new Error(typeof detail === "string" ? detail : res.status === 422
       ? "Check the information you entered." : "Request failed. Please try again.");
   }
