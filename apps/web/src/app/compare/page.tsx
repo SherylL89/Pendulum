@@ -12,11 +12,13 @@ import Swatch from "@/components/Swatch";
 function CompareInner() {
   const params = useSearchParams();
   const ids = params.get("ids") || "";
+  const anchor = params.get("from") === "matches" ? ids.split(",")[0] : "";
   const { data: products = [], failed } = useApi<ProductT[]>(
     ids ? `/products/compare?ids=${encodeURIComponent(ids)}` : null
   );
 
   const rows: [string, (p: ProductT) => React.ReactNode][] = [
+    ["Store", (p) => p.source.replace("https://", "")],
     ["Brand", (p) => p.brand],
     ["Category", (p) => p.category],
     ["Price", (p) => <Price product={p} />],
@@ -31,7 +33,8 @@ function CompareInner() {
   return (
     <div className="space-y-6">
       <div>
-        <Link href="/collections" className="text-sm text-ink/50 hover:text-ink">← Back to Collection</Link>
+        <Link href={anchor ? "/matches?product_id=" + encodeURIComponent(anchor) : "/collections"}
+          className="text-sm text-ink/50 hover:text-ink">← Back to {anchor ? "Style matches" : "Collection"}</Link>
         <h1 className="font-display text-4xl font-bold mt-2">Product Comparison</h1>
       </div>
       {failed ? (

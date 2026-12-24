@@ -27,6 +27,7 @@ import embeddings
 import enrich
 import newsletter_ingest
 import manual_refresh
+import fashion_matching
 import pdf_export
 import reports
 import scraper
@@ -61,6 +62,7 @@ app.include_router(benchmark.router)
 app.include_router(onboarding.router)
 app.include_router(team.router)
 app.include_router(manual_refresh.router)
+app.include_router(fashion_matching.router)
 app.include_router(watchlists.router)
 app.include_router(discovery.router)
 app.include_router(billing.router)

@@ -13,6 +13,7 @@ const NAV = [
   { href: "/watchlists", label: "Watchlists" },
   { href: "/reports", label: "Reports" },
   { href: "/performance", label: "Performance" },
+  { href: "/matches", label: "Style matches" },
   { href: "/benchmark", label: "Benchmark" },
   { href: "/collections", label: "Collection" },
   { href: "/newsletters", label: "Newsletters", badgeKey: "unread" },

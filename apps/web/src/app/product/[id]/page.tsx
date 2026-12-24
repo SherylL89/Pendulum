@@ -43,6 +43,7 @@ export default function ProductDetail({ params }: { params: { id: string } }) {
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
             <div className="text-2xl font-bold"><Price product={p} /></div>
             <PriceChange product={p} />
+            {p.listed && <Link href={`/matches?product_id=${p.id}`} className="btn">Find similar styles →</Link>}
             {p.change_since && <span className="text-sm text-ink/60">since {formatDate(p.change_since)}</span>}
           </div>
           {p.observed_on && (
