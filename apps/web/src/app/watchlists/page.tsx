@@ -6,7 +6,6 @@ import UpgradePrompt from "@/components/UpgradePrompt";
 import { api, json, PlanLimitError, request } from "@/lib/api";
 import { useCurrentUser } from "@/lib/auth";
 import { formatDate } from "@/lib/signals";
-import { useApi } from "@/lib/useApi";
 
 type ErrorKind = "access_denied" | "partial_catalog" | "transient" | "empty_feed" | "unknown" | null;
 
@@ -38,7 +37,20 @@ const storeName = (url: string) => url.replace(/^https:\/\//, "");
 
 export default function Watchlists() {
   const canEdit = useCurrentUser().role !== "viewer";
-  const { data: lists, failed, setData, reload } = useApi<Watchlist[]>("/watchlists");
+  // Keep refresh progress and each store's retry result mounted during revalidation.
+  const [lists, setData] = useState<Watchlist[]>();
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const reload = () => setRevision(n => n + 1);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setFailed(false);
+    api<Watchlist[]>("/watchlists", { signal })
+      .then(result => { if (!signal.aborted) setData(result); })
+      .catch(() => { if (!signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [revision]);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -62,17 +74,17 @@ export default function Watchlists() {
     setData((current) => current?.map((w) => w.id === id ? { ...w, sources: change(w.sources) } : w));
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-4xl space-y-5 [overflow-wrap:anywhere]">
       <div>
         <h1 className="font-display text-4xl font-bold">Watchlists</h1>
-        <p className="mt-2 text-sm text-ink/60 max-w-2xl">
-          The stores you track. Your dashboard, signals and digests cover every store listed here, with one snapshot per day. Refreshing again updates today’s snapshot.
+        <p className="mt-2 text-sm text-ink/75 max-w-2xl">
+          Active watchlists feed your dashboard, signals and digests. Refreshing again updates today’s snapshot.
         </p>
       </div>
 
       {lists?.some(w => w.active && w.sources.length > 0) && <RefreshStores onFinish={reload} />}
-      {failed && <p role="alert">Unable to load data.</p>}
-      {!lists && !failed && <p className="text-sm text-ink/60">Loading watchlists…</p>}
+      {failed && <p role="alert">{lists ? 'Store details may be outdated.' : 'Unable to load watchlists.'} <button className="btn" onClick={reload}>Try again</button></p>}
+      {!lists && !failed && <p className="text-sm text-ink/75">Loading watchlists…</p>}
       {lists?.length === 0 && (
         <p className="card p-8 text-sm">
           {canEdit ? "You have no watchlists yet. Create one below, then add stores to it." : "Your team has no watchlists yet."}
@@ -82,12 +94,12 @@ export default function Watchlists() {
         onChange={(change) => setSources(w.id, change)} onReload={reload} />)}
 
       {lists && canEdit && (
-        <form className="flex flex-wrap items-end gap-2" onSubmit={create}>
-          <label className="flex-1 min-w-60 text-sm font-semibold">New watchlist
+        <form className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-3" onSubmit={create}>
+          <label className="min-w-0 sm:flex-1 sm:basis-52 text-sm font-semibold">New watchlist
             <input className="field" required maxLength={120} pattern=".*\S.*" value={name}
               placeholder="Contemporary womenswear" onChange={(e) => setName(e.target.value)} />
           </label>
-          <button disabled={busy} className="btn !py-3 disabled:opacity-50">Create watchlist</button>
+          <button disabled={busy} className="btn justify-center !py-3 disabled:opacity-50">Create watchlist</button>
           {error && <p role="alert" className="w-full text-sm text-red-700">{error}</p>}
         </form>
       )}
@@ -118,7 +130,7 @@ function WatchlistCard({ list, canEdit, onChange, onReload }: {
       setResult({ ok: true, text: `${storeName(source.url)} is trackable and was added.` });
     } catch (err) {
       if (err instanceof PlanLimitError) setLimit(err.message);
-      else setResult({ ok: false, text: message(err) });
+      else setResult({ ok: false, text: `Not added: ${message(err)}` });
     } finally {
       setChecking(false);
     }
@@ -133,7 +145,7 @@ function WatchlistCard({ list, canEdit, onChange, onReload }: {
       await request(`/watchlists/${list.id}/sources/${source.id}`, { method: "DELETE" });
       onChange((sources) => sources.filter((s) => s.id !== source.id));
     } catch (err) {
-      setResult({ ok: false, text: message(err) });
+      setResult({ ok: false, text: `Could not remove store. ${message(err)}` });
     } finally {
       setRemoving(undefined);
     }
@@ -141,44 +153,44 @@ function WatchlistCard({ list, canEdit, onChange, onReload }: {
 
   return (
     <section className="card" aria-label={list.name}>
-      <div className="flex items-baseline gap-3 px-5 pt-5 pb-3">
-        <h2 className="text-xl font-semibold break-words min-w-0">{list.name}</h2>
-        <span className="text-sm text-ink/60 shrink-0">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-ink/10 px-5 pt-5 pb-3">
+        <h2 className="font-display text-xl font-bold break-words min-w-0">{list.name}</h2>
+        <span className="text-sm text-ink/75 shrink-0">
           {list.sources.length} {list.sources.length === 1 ? "store" : "stores"}{!list.active && ", paused"}
         </span>
       </div>
-      {list.sources.length === 0 && <p className="px-5 pb-5 text-sm text-ink/60">No stores yet.</p>}
+      {list.sources.length === 0 && <p className="p-5 text-sm text-ink/75">No stores yet.</p>}
       <ul className="divide-y divide-ink/10">
         {list.sources.map((s) => (
-          <li key={s.id} className="flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-4">
+          <li key={s.id} className="flex flex-col sm:flex-row sm:items-start gap-3 p-4 sm:p-5">
             <div className="min-w-0 flex-1">
-              <a href={s.url} target="_blank" rel="noreferrer" className="font-medium break-all hover:underline">{storeName(s.url)}</a>
+              <a href={s.url} target="_blank" rel="noreferrer" className="font-bold hover:underline">{storeName(s.url)}</a>
               <Health source={s} />
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {canEdit && list.active && s.status === "active" && (s.overdue || s.last_run?.status !== "success") && (
-                <StoreRetry sourceId={s.id} onFinish={onReload} />
-              )}
-              {canEdit && (
+            {canEdit && (
+              <div className="flex flex-wrap items-start justify-between gap-2 sm:max-w-[40%] sm:justify-end">
+                {list.active && s.status === "active" && (
+                  <StoreRetry sourceId={s.id} onFinish={onReload} eligible={s.overdue || s.last_run?.status !== "success"} />
+                )}
                 <button onClick={() => remove(s)} disabled={removing === s.id} aria-label={`Remove ${storeName(s.url)}`}
-                  className="text-sm text-ink/60 hover:text-red-700 disabled:opacity-50">Remove</button>
-              )}
-            </div>
+                  className="min-h-11 px-2 text-sm font-semibold text-ink/75 hover:text-red-700 disabled:opacity-50">Remove</button>
+              </div>
+            )}
           </li>
         ))}
       </ul>
       {canEdit && (
-        <form onSubmit={add} className="border-t border-ink/10 p-5 flex flex-wrap items-end gap-2">
-          <label className="flex-1 min-w-60 text-sm font-semibold">Add a store
+        <form onSubmit={add} className="border-t border-ink/10 p-5 flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-3">
+          <label className="min-w-0 sm:flex-1 sm:basis-52 text-sm font-semibold">Add a store
             <input className="field" required maxLength={2000} value={url} disabled={checking} inputMode="url"
               placeholder="https://store.com" onChange={(e) => setUrl(e.target.value)} />
           </label>
-          <button disabled={checking} className="btn-accent !py-3 disabled:opacity-50">
+          <button disabled={checking} className="btn-accent justify-center !py-3 disabled:opacity-50">
             {checking ? "Checking store…" : "Check and add"}
           </button>
           {limit && <div className="w-full"><UpgradePrompt message={limit} /></div>}
           <p role="status" className={`w-full text-sm empty:hidden ${result?.ok ? "text-emerald-700" : "text-red-700"}`}>
-            {result && (result.ok ? result.text : `Not added: ${result.text}`)}
+            {result?.text}
           </p>
         </form>
       )}
@@ -188,9 +200,9 @@ function WatchlistCard({ list, canEdit, onChange, onReload }: {
 
 const ERROR_KIND_LABELS: Record<NonNullable<ErrorKind>, string> = {
   access_denied: "Access denied — the store blocks automated tracking.",
-  partial_catalog: "Only a partial catalog was collected (store exceeds the page limit).",
+  partial_catalog: "The catalog exceeds the page limit. Check coverage before using these totals.",
   transient: "Network or server error. Retry may succeed.",
-  empty_feed: "No products found in the feed.",
+  empty_feed: "No products found. Check the store URL and feed before retrying.",
   unknown: "Collection failed for an unexpected reason.",
 };
 
@@ -206,14 +218,13 @@ function Health({ source: s }: { source: Source }) {
   const troubled = run && run.status !== "success";
   const kindLabel = run?.error_kind ? ERROR_KIND_LABELS[run.error_kind] : null;
   return (
-    <div className="mt-1 space-y-0.5">
-      <p className="text-sm text-ink/60 flex flex-wrap items-center gap-x-2">
+    <div className="mt-2 space-y-1 text-sm">
+      <p className="text-ink/75 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span aria-hidden className={`h-2 w-2 rounded-full shrink-0 ${tone}`} />
-        <span className="text-ink">{label}</span>
-        {s.last_success && (
-          <span>Last successful run {new Date(s.last_success).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</span>
-        )}
-        {s.overdue && !s.last_success && <span>Never collected successfully</span>}
+        <span className="font-bold text-ink">{label}</span>
+        <span className="basis-full">{s.last_success
+          ? <>Last successful run · <time dateTime={s.last_success}>{new Date(s.last_success).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></>
+          : "No successful collection yet"}</span>
         {s.consecutive_failures > 1 && (
           <span className="text-amber-700">{s.consecutive_failures} consecutive failures</span>
         )}
@@ -222,16 +233,16 @@ function Health({ source: s }: { source: Source }) {
         )}
       </p>
       {run && (
-        <p className="text-sm text-ink/60 pl-4">
+        <p className="text-ink/75">
           <span>
-            {formatDate(run.observed_on)} · {run.items_found.toLocaleString()} products across {run.pages_fetched} pages
+            Latest attempt · {formatDate(run.observed_on)} · {run.items_found.toLocaleString()} {run.items_found === 1 ? "product" : "products"} across {run.pages_fetched} {run.pages_fetched === 1 ? "page" : "pages"}
             {troubled && (run.status === "partial" ? " · incomplete" : " · failed")}
           </span>
           {kindLabel && (
             <span className="block text-amber-800 mt-0.5">{kindLabel}</span>
           )}
           {run.error_kind === "access_denied" && (
-            <span className="block text-ink/50 mt-0.5">Contact the store or use an authorized feed.</span>
+            <span className="block text-ink/80 mt-0.5">Contact the store or use an authorized feed.</span>
           )}
         </p>
       )}
@@ -239,7 +250,7 @@ function Health({ source: s }: { source: Source }) {
   );
 }
 
-function StoreRetry({ sourceId, onFinish }: { sourceId: number; onFinish: () => void }) {
+function StoreRetry({ sourceId, onFinish, eligible }: { sourceId: number; eligible: boolean; onFinish: () => void }) {
   const [job, setJob] = useState<RetryJob>({ status: "idle" });
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
@@ -256,6 +267,7 @@ function StoreRetry({ sourceId, onFinish }: { sourceId: number; onFinish: () => 
       try {
         const result = await api<RetryJob>(`/watchlists/refresh/${sourceId}`, { signal: ctrl.signal });
         if (ctrl.signal.aborted) return;
+        setError("");
         setJob(result);
         if (result.status !== "running") {
           finishRef.current();
@@ -263,7 +275,9 @@ function StoreRetry({ sourceId, onFinish }: { sourceId: number; onFinish: () => 
           timer = setTimeout(poll, 4000);
         }
       } catch {
-        if (!ctrl.signal.aborted) timer = setTimeout(poll, 8000);
+        if (ctrl.signal.aborted) return;
+        setError("Couldn’t check progress. Checking again shortly…");
+        timer = setTimeout(poll, 8000);
       }
     }
     timer = setTimeout(poll, 4000);
@@ -274,7 +288,9 @@ function StoreRetry({ sourceId, onFinish }: { sourceId: number; onFinish: () => 
     setStarting(true);
     setError("");
     try {
-      setJob(await api<RetryJob>(`/watchlists/refresh/${sourceId}`, { method: "POST" }));
+      const result = await api<RetryJob>(`/watchlists/refresh/${sourceId}`, { method: "POST" });
+      setJob(result);
+      if (result.status !== "running") finishRef.current();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start retry.");
     } finally {
@@ -283,11 +299,12 @@ function StoreRetry({ sourceId, onFinish }: { sourceId: number; onFinish: () => 
   }
 
   const done = job.status !== "idle" && job.status !== "running";
+  if (!eligible && !starting && !running && job.status !== "success") return null;
   return (
-    <div className="text-sm">
-      {job.status !== "success" && (
+    <div className="min-w-0 text-sm" role="status">
+      {(eligible || running || starting) && (
         <button onClick={retry} disabled={starting || running}
-          className="text-ink/60 hover:text-ink disabled:opacity-50 flex items-center gap-1"
+          className="min-h-11 rounded-lg bg-accent/10 px-3 font-bold text-accentDark hover:bg-accent/15 disabled:opacity-75 flex items-center gap-2"
           title="Retry this store">
           <svg aria-hidden className={running ? "animate-spin" : ""} width="14" height="14" fill="none"
             stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
@@ -296,13 +313,13 @@ function StoreRetry({ sourceId, onFinish }: { sourceId: number; onFinish: () => 
           {starting ? "Starting…" : running ? "Retrying…" : "Retry"}
         </button>
       )}
-      {done && (
-        <span className={job.status === "success" ? "text-emerald-700" : "text-amber-700"}>
+      {done && !starting && !error && (
+        <span className={job.status === "success" ? "block py-2 text-emerald-700" : "block py-2 text-amber-800"}>
           {job.status === "success"
-            ? `Done — ${(job.products ?? 0).toLocaleString()} products`
+            ? `Retry complete · ${(job.products ?? 0).toLocaleString()} products`
             : job.status === "partial"
-            ? `Partial — ${(job.products ?? 0).toLocaleString()} products`
-            : job.status === "interrupted" ? "Interrupted" : "Failed"}
+            ? `Partial retry · ${(job.products ?? 0).toLocaleString()} products`
+            : job.status === "interrupted" ? "Retry interrupted" : "Retry failed"}
         </span>
       )}
       {error && <span className="text-red-700 block">{error}</span>}

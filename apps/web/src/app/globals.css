@@ -11,12 +11,12 @@ body {
 }
 
 .btn {
-  @apply inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-ink text-sm font-medium
+  @apply inline-flex min-h-10 items-center justify-center gap-2 px-4 py-2 rounded-lg border border-ink text-sm font-medium
     hover:bg-ink hover:text-white transition-colors;
 }
 
 .btn-accent {
-  @apply inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-white text-sm font-semibold
+  @apply inline-flex min-h-10 items-center justify-center gap-2 px-4 py-2 rounded-lg bg-accent text-white text-sm font-semibold
     hover:bg-accentDark transition-colors border border-transparent;
 }
 
@@ -24,10 +24,23 @@ body {
   @apply inline-flex items-center gap-1 px-3 py-1 rounded-full border border-ink/20 bg-white text-xs;
 }
 
-.delta-up { @apply text-emerald-600 font-semibold; }
-.delta-down { @apply text-red-500 font-semibold; }
+.delta-up { @apply text-emerald-700 font-semibold; }
+.delta-down { @apply text-red-700 font-semibold; }
 
 .field {
   @apply block w-full mt-2 px-3 py-2.5 rounded-lg border border-ink/20 bg-white font-normal
     focus:outline-none focus:ring-2 focus:ring-accent;
+}
+
+/* Keep background content still only while the mobile navigation is modal. */
+html:has(#site-navigation[open]) {
+  overflow: hidden;
+}
+
+#site-navigation {
+  scroll-padding-top: 4.5rem;
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  @apply outline outline-2 outline-offset-2 outline-accent;
 }

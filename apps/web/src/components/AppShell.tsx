@@ -1,24 +1,41 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useState } from "react";
-import Main from "@/components/Main";
-import Sidebar from "@/components/Sidebar";
-import TopBar from "@/components/TopBar";
+import { useEffect, useRef, useState } from "react";
+import Main from "./Main";
+import Sidebar from "./Sidebar";
+import TopBar from "./TopBar";
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
-  const [menu, setMenu] = useState(false);
-  const compact = ["/markdowns", "/matches", "/compare", "/reports", "/assortment", "/newsletters", "/feeds", "/sentiment", "/forecast", "/seasonality"].includes(path);
-  if (path === "/onboarding" || path === "/login" || path === "/register" || path === "/invite") return children;
+  if (["/onboarding", "/login", "/register", "/invite"].includes(path)) return children;
+  return <Workspace path={path}>{children}</Workspace>;
+}
+
+function Workspace({ path, children }: { path: string; children: React.ReactNode }) {
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    const dialog = drawer.current!;
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const close = () => dialog.close();
+    close();
+    desktop.addEventListener("change", close);
+    return () => desktop.removeEventListener("change", close);
+  }, [path]);
+
   return (
     <div className="flex min-h-screen">
-      <div id="site-navigation" className={compact ? (menu ? "max-md:fixed max-md:inset-y-0 max-md:overflow-y-auto max-md:z-40 md:contents" : "hidden md:contents") : "contents"}
-        onClick={() => setMenu(false)}>
-        <Sidebar />
-      </div>
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:z-50 focus:bg-white focus:p-4">
+        Skip to content
+      </a>
+      <Sidebar drawer={drawer} onClose={() => setExpanded(false)} />
       <div className="flex-1 min-w-0 flex flex-col">
-        <TopBar expanded={menu} toggle={compact ? () => setMenu(!menu) : undefined} />
+        <TopBar expanded={expanded} openMenu={() => {
+          drawer.current?.showModal();
+          setExpanded(true);
+        }} />
         <Main>{children}</Main>
       </div>
     </div>

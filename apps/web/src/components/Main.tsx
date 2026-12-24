@@ -1,9 +1,7 @@
-"use client";
-
-import { usePathname } from "next/navigation";
-
 export default function Main({ children }: { children: React.ReactNode }) {
-  const path = usePathname();
-  const bare = path === "/onboarding";
-  return <main className={bare ? "flex-1 min-w-0" : "flex-1 min-w-0 px-8 py-8 max-w-7xl"}>{children}</main>;
+  return (
+    <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 w-full max-w-7xl px-4 py-5 sm:p-6 lg:p-8">
+      {children}
+    </main>
+  );
 }

@@ -280,3 +280,9 @@ The [seasonality preview](seasonality.md) compares separate year-over-year chang
 | Dec 2026 | `_running_sources` in-memory set shared between full refresh and single retry | Prevents same-source concurrent collection within one API process; a PostgreSQL transaction advisory lock also coordinates manual and cron fetches across processes |
 | Dec 2026 | `consecutive_failures >= 7` auto-blocks a source | Stops hammering access-denied stores; operator can re-enable |
 | Dec 2026 | currency defaults to `XXX` (ISO "no currency") not USD | Explicit: never guess currency; keeps comparisons valid |
+
+### Build 10 · Daily buyer workflow
+
+The signed-in shell shares route labels and breadcrumbs in `apps/web/src/components/navigation.ts`. A desktop rail becomes a modal menu below 1024px. Escape closes the dialog and restores focus. Navigation or crossing the desktop breakpoint closes it too. Public authentication and onboarding routes bypass the shell. Calibration depends on the store connection.
+
+Watchlists shows the last successful collection separately from the latest attempt. A full refresh updates the daily snapshot and a retry targets one store. Viewers can inspect progress. The weekly buyer brief reads saved observations. When no watched stores belong to the pilot but others are available, Reports selects all watched stores initially and respects subsequent manual choices. Refreshing the brief, collecting prices and generating a quota-limited report are separate actions.

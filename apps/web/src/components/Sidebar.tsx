@@ -4,35 +4,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
 import Logo from "./Logo";
+import { groups } from "./navigation";
 
-const NAV = [
-  { href: "/dashboard", label: "Dashboard" },
-  { href: "/signals", label: "Signals" },
-  { href: "/watchlists", label: "Watchlists" },
-  { href: "/reports", label: "Reports" },
-  { href: "/performance", label: "Performance" },
-  { href: "/assortment", label: "Assortment" },
-  { href: "/matches", label: "Style matches" },
-  { href: "/markdowns", label: "Markdown intelligence" },
-  { href: "/benchmark", label: "Benchmark" },
-  { href: "/feeds", label: "Retailer feeds" },
-  { href: "/sentiment", label: "Review sentiment" },
-  { href: "/forecast", label: "Forecast demo" },
-  { href: "/seasonality", label: "Seasonality" },
-  { href: "/collections", label: "Collection" },
-  { href: "/newsletters", label: "Newsletters", badgeKey: "unread" },
-  { href: "/trends", label: "Trend Report" },
-  { href: "/calibration", label: "Calibration" },
-  { href: "/settings/store", label: "Shopify store" },
-  { href: "/team", label: "Team" },
-  { href: "/settings", label: "Settings" },
-  { href: "/settings/billing", label: "Billing" },
-];
+type SidebarProps = { drawer: React.RefObject<HTMLDialogElement>; onClose: () => void };
 
-export default function Sidebar() {
-  const { user, logout } = useAuth();
+export default function Sidebar({ drawer, onClose }: SidebarProps) {
   const path = usePathname();
   const [connected, setConnected] = useState(false);
   useEffect(() => {
@@ -53,40 +30,67 @@ export default function Sidebar() {
     window.addEventListener("newsletter-read", refresh);
     return () => window.removeEventListener("newsletter-read", refresh);
   }, [path]);
-  if (path === "/onboarding") return null;
-  return (
-    <aside className="w-60 shrink-0 min-h-screen bg-white border-r border-ink/10 flex flex-col">
-      <Link href="/dashboard" className="px-6 h-16 flex items-center">
-        <Logo className="text-2xl" />
-      </Link>
-      <nav className="px-6 py-6 space-y-1">
-        {NAV.filter(n => connected || n.href !== "/calibration").map((n) => {
-          const active = n.href === "/settings" ? path === n.href : path.startsWith(n.href);
-          const badge = n.badgeKey === "unread" ? unread : 0;
-          return (
-            <Link
-              key={n.href}
-              href={n.href}
-              className={`flex items-center justify-between py-2.5 text-[15px] transition-colors ${
-                active ? "font-bold text-ink" : "text-ink/70 hover:text-ink"
-              }`}
-            >
-              {n.label}
-              {badge > 0 ? (
-                <span className="ml-2 h-5 min-w-5 px-1 grid place-items-center rounded-full bg-accent text-white text-[11px] font-bold">
-                  {badge > 99 ? "99+" : badge}
-                </span>
-              ) : null}
-            </Link>
-          );
-        })}
-      </nav>
-      <div className="mt-auto px-6 py-5 text-sm space-y-2">
-        <div className="font-bold truncate">{user.name}</div>
-        <div className="text-ink/60 truncate" title={user.email}>{user.email}</div>
-        <button className="block underline" onClick={logout}>Log out</button>
-        <Link href="/onboarding" className="underline hover:text-ink">Redo setup</Link>
-      </div>
-    </aside>
+  const close = () => drawer.current?.close();
+  const navigation = (
+    <nav aria-label="Primary" className="space-y-6 px-2 pb-6 pt-3">
+      {groups.map(({ title, items }) => (
+        <div key={title}>
+          <h2 className="mb-2 px-2.5 text-xs font-bold uppercase tracking-[0.07em] text-ink/75">{title}</h2>
+          {items.filter(item => connected || item.href !== "/calibration").map(({ href, label, icon, tag }) => {
+            const current = path === href || (href === "/signals" && path.startsWith("/signals/"));
+            return (
+              <Link key={href} href={href} aria-current={current ? "page" : undefined} onClick={close}
+                className={`flex min-h-11 lg:min-h-9 items-center gap-2 rounded-lg px-1.5 py-1.5 text-[15px] lg:text-sm leading-5 transition-colors ${
+                  current ? "bg-accent/15 font-bold" : "font-semibold hover:bg-accent/5"
+                }`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+                  <path d={icon} />
+                </svg>
+                <span className={tag ? "lg:text-[13px]" : undefined}>{label}</span>
+                {tag && <span className="-ml-0.5 rounded-md bg-accent/10 px-1 text-[11px] font-bold text-accentDark">{tag}</span>}
+                {href === "/newsletters" && unread > 0 && (
+                  <span className="ml-auto min-w-5 rounded-full bg-accent px-1 text-center text-xs font-bold leading-5 text-white">
+                    {unread > 99 ? "99+" : unread}<span className="sr-only"> unread</span>
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
+    </nav>
   );
+  const brand = <Link href="/dashboard" onClick={close} className="flex h-16 items-center px-6">
+    <Logo className="text-[28px]" />
+  </Link>;
+
+  return <>
+    <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 overflow-y-auto border-r border-ink/10 bg-white lg:block">
+      {brand}
+      {navigation}
+    </aside>
+    <dialog id="site-navigation" aria-label="Navigation" ref={drawer} onClose={onClose}
+      className="m-0 h-dvh max-h-none w-72 max-w-[90vw] overflow-y-auto overscroll-contain bg-white text-ink backdrop:bg-black/35"
+      onClick={event => { if (event.clientX >= event.currentTarget.getBoundingClientRect().right) close(); }}
+      onKeyDown={event => {
+        if (event.key !== "Tab") return;
+        const controls = event.currentTarget.querySelectorAll<HTMLElement>("button, a[href]");
+        const first = controls[0], last = controls[controls.length - 1];
+        if (event.target === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }}>
+      <div className="sticky top-0 flex items-center justify-between bg-white pr-2">
+        <button type="button" aria-label="Close menu" onClick={close} className="order-last grid size-11 place-items-center rounded-lg hover:bg-paper">
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+            <path d="M5 5l14 14M5 19 19 5" />
+          </svg>
+        </button>
+        {brand}
+      </div>
+      {navigation}
+    </dialog>
+  </>;
 }
