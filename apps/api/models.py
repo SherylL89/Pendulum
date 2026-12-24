@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    JSON, CheckConstraint, DateTime, Float, ForeignKey, Integer, LargeBinary, Numeric, String, Text,
+    JSON, CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, LargeBinary, Numeric, String, Text,
     UniqueConstraint, false, func, true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -287,3 +287,27 @@ class WatchlistSource(Base):
     __tablename__ = "watchlist_sources"
     watchlist_id: Mapped[int] = mapped_column(ForeignKey("watchlists.id"), primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), primary_key=True)
+
+
+class BenchmarkUpload(TenantOwned, Base):
+    __tablename__ = "benchmark_uploads"
+    __table_args__ = (UniqueConstraint("tenant_id", "id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    filename: Mapped[str] = mapped_column(String(255))
+    row_count: Mapped[int]
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class BenchmarkData(TenantOwned, Base):
+    __tablename__ = "benchmark_data"
+    __table_args__ = (ForeignKeyConstraint(
+        ["tenant_id", "upload_id"], ["benchmark_uploads.tenant_id", "benchmark_uploads.id"],
+        ondelete="CASCADE"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    upload_id: Mapped[int] = mapped_column(index=True)
+    product_name: Mapped[str] = mapped_column(String(255))
+    sku: Mapped[str] = mapped_column(String(120))
+    quantity: Mapped[int]
+    revenue: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    date: Mapped[date]
