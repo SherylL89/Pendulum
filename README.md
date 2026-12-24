@@ -67,6 +67,7 @@ The API and CLI read the process environment. Only Docker Compose loads `.env`.
 | `OPERATOR_TENANT_ID` | Operators | Tenant whose admins may use `/admin/*`, `/health/db` and `/health/freshness`. Unset, nobody can |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_WEB_URL` | Team invites | Email delivery and the web address its links open |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_API_URL` | Digests only | Email delivery, see [Daily and weekly digests](#daily-and-weekly-digests) |
+| `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `ENCRYPTION_KEY`, `PUBLIC_API_URL` | Own store only | Shopify installation and sales sync, see [Shopify store connection](#shopify-store-connection) |
 | `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Optional | Port defaults to 587. Set the user and password if your server requires a login |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO` | Upgrades only | Paid plans, see [Plans and billing](#plans-and-billing) |
 
@@ -317,3 +318,32 @@ For a bearer-authenticated preview, call `GET /digest/preview?cadence=daily` or
 `GET /digest/preview?cadence=weekly` (default). Members and admins can call
 `POST /digest/send-test` with the same query parameter. Tests always go to
 the current account, even if scheduled mail is disabled.
+
+## Shopify store connection
+
+Use a custom-distribution Shopify app supporting the authorization code grant and offline access.
+Set `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET` and a stable Fernet `ENCRYPTION_KEY`
+(see `.env.example`) on the API. Give the sync job the same encryption key. Register
+`<PUBLIC_API_URL>/store/callback` and grant `read_products`, `read_orders` and `read_inventory`.
+Serve the web app and API on the same site over HTTPS so the browser accepts the
+10-minute HttpOnly installation cookie. The first `ALLOWED_ORIGINS` entry receives the return redirect.
+
+Run `alembic upgrade head`. Use PostgreSQL roles without superuser or BYPASSRLS privileges.
+Grant the API and sync roles access to the new tables and their sequences. The sync role
+also needs EXECUTE on `digest_tenant_ids()` for ID enumeration and SELECT on the market
+tables and signal views. Each shop is processed in a separate tenant-scoped transaction.
+
+Open **Shopify store** and enter the permanent myshopify.com domain. Schedule
+`python -m cli sync-sales` from `apps/api` after collection. The initial import covers 59 days
+within [Shopify’s default order history](https://shopify.dev/docs/api/admin-rest/latest/resources/order).
+The requested REST 2024-01 version is retired. Check the actual version Shopify serves under
+[API versioning](https://shopify.dev/docs/api/usage/versioning) before deployment.
+Subsequent runs import new orders only. Later refunds, edits and cancellations are not reconciled.
+Revenue uses line price times quantity less line discount, in shop currency.
+
+Calibration requires complete snapshots collected for the shop or its primary storefront.
+It compares variant sellout events per day with units ordered in non-overlapping 14-day
+product windows ending on a demand or sellout signal. Intervals use the Fisher transform
+and assume independent samples. All results stay private to that tenant. Global publication
+is disabled and would require at least five distinct contributing tenants. Disconnecting
+revokes the installation and deletes the tenant’s token, imported lines and calibration.

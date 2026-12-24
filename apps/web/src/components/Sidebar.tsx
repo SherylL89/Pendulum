@@ -15,6 +15,8 @@ const NAV = [
   { href: "/collections", label: "Collection" },
   { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
+  { href: "/calibration", label: "Calibration" },
+  { href: "/settings/store", label: "Shopify store" },
   { href: "/team", label: "Team" },
   { href: "/settings", label: "Settings" },
   { href: "/settings/billing", label: "Billing" },
@@ -23,6 +25,16 @@ const NAV = [
 export default function Sidebar() {
   const { user, logout } = useAuth();
   const path = usePathname();
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const clear = () => { controller.abort(); setConnected(false); };
+    window.addEventListener("store-change", clear);
+    api<{ connected: boolean }>("/store/status", { signal: controller.signal })
+      .then(d => { if (!controller.signal.aborted) setConnected(d.connected); })
+      .catch(() => { if (!controller.signal.aborted) setConnected(false); });
+    return () => { controller.abort(); window.removeEventListener("store-change", clear); };
+  }, [path]);
   const [unread, setUnread] = useState(0);
   useEffect(() => {
     api<{ count: number }>("/newsletters/unread-count")
@@ -36,7 +48,7 @@ export default function Sidebar() {
         <Logo className="text-2xl" />
       </Link>
       <nav className="px-6 py-6 space-y-1">
-        {NAV.map((n) => {
+        {NAV.filter(n => connected || n.href !== "/calibration").map((n) => {
           const active = path.startsWith(n.href);
           const badge = n.badgeKey === "unread" ? unread : 0;
           return (

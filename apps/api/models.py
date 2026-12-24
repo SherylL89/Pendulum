@@ -311,3 +311,28 @@ class WatchlistSource(Base):
     __tablename__ = "watchlist_sources"
     watchlist_id: Mapped[int] = mapped_column(ForeignKey("watchlists.id"), primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), primary_key=True)
+
+
+class ConnectedStore(TenantOwned, Base):
+    __tablename__ = "connected_stores"
+    __table_args__ = (UniqueConstraint("tenant_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shop_domain: Mapped[str] = mapped_column(Text)
+    access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    scopes: Mapped[str] = mapped_column(Text)
+    installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(Text, server_default="pending")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    calibration: Mapped[dict | None] = mapped_column(JSON)
+
+
+class OwnSale(TenantOwned, Base):
+    __tablename__ = "own_sales"
+    __table_args__ = (UniqueConstraint("tenant_id", "line_item_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    line_item_id: Mapped[str] = mapped_column(Text)
+    product_external_id: Mapped[str] = mapped_column(Text)
+    variant_external_id: Mapped[str] = mapped_column(Text)
+    quantity: Mapped[int]
+    revenue: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    ordered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

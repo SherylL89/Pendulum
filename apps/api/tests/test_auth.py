@@ -131,3 +131,81 @@ class AuthTest(unittest.TestCase):
             r = self.public.options("/team", headers={"Origin": origin,
                 "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "Authorization"})
             self.assertEqual(r.status_code, status)
+
+    def test_shopify_install_sync_and_disconnect(self):
+        import hmac
+        from urllib.parse import parse_qs, urlencode, urlsplit
+
+        import httpx
+        from cryptography.fernet import Fernet
+
+        import sales_sync
+        from db import SessionLocal
+        from models import OwnSale
+        from shopify_oauth import SCOPES
+
+        key = Fernet.generate_key()
+        env = patch.dict(os.environ, SHOPIFY_CLIENT_ID="client", SHOPIFY_CLIENT_SECRET="secret",
+                         PUBLIC_API_URL="http://testserver", ENCRYPTION_KEY=key.decode())
+        env.start()
+        self.addCleanup(env.stop)
+        shop = "private.myshopify.com"
+        self.assertEqual(self.a.get("/store/connect?shop=" + shop + "@evil.org").status_code, 400)
+        start = self.a.get("/store/connect?shop=" + shop, follow_redirects=False)
+        self.assertEqual(start.status_code, 302)
+        target = urlsplit(start.headers["location"])
+        self.assertEqual(target.hostname, shop)
+        params = dict(shop=shop, code="once", state=parse_qs(target.query)["state"][0])
+        self.assertEqual(self.a.get("/store/callback", params=params).status_code, 400)
+        params["hmac"] = hmac.digest(b"secret", urlencode(sorted(params.items())).encode(), "sha256").hex()
+        self.assertEqual(self.b.get("/store/callback", params=params).status_code, 400)
+        with patch("shopify_oauth.httpx.post") as exchange:
+            exchange.return_value.raise_for_status.return_value.json.return_value = {
+                "access_token": "private-token", "scope": SCOPES}
+            self.assertEqual(self.a.get("/store/callback", params=params, follow_redirects=False).status_code, 303)
+        self.assertEqual(self.b.get("/store/status").json(), {"connected": False})
+        self.assertEqual(self.b.get("/calibration/results").status_code, 404)
+        self.assertNotIn("token", self.a.get("/store/status").text)
+        with self.engine.connect() as conn:
+            encrypted = conn.scalar(text("SELECT access_token_encrypted FROM connected_stores"))
+            self.assertNotIn(b"private-token", encrypted)
+            self.assertEqual(Fernet(key).decrypt(encrypted), b"private-token")
+
+        requests = []
+
+        def send(request):
+            self.assertEqual(request.url.host, shop)
+            self.assertEqual(request.headers["X-Shopify-Access-Token"], "private-token")
+            if request.url.path.endswith("shop.json"):
+                return httpx.Response(200, json={"shop": {"domain": shop}})
+            requests.append(request)
+            if "page_info" in request.url.params:
+                return httpx.Response(200, json={"orders": []})
+            order = {"created_at": "2026-12-01T19:00:00-05:00", "line_items": [
+                dict(product_id=32, variant_id=66, id=123, quantity=2, price="8.25", total_discount="1.50")]}
+            return httpx.Response(200, json={"orders": [order]}, headers={
+                "Link": '<https://other.example/orders.json?page_info=abc>; rel="next"'})
+
+        client = httpx.Client
+        tid = self.a.get("/auth/me").json()["tenant_id"]
+        with patch("sales_sync.httpx.Client", lambda **kw: client(transport=httpx.MockTransport(send), **kw)):
+            self.assertEqual(sales_sync.sync_all()["synced"], 1)
+            sales_sync.sync_store(tid)
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(requests[0].url.params["created_at_max"], requests[2].url.params["created_at_min"])
+        with SessionLocal(tenant_id=tid) as db:
+            self.assertEqual(db.query(OwnSale).one().revenue, 15)
+        with SessionLocal(tenant_id=self.b.get("/auth/me").json()["tenant_id"]) as db:
+            self.assertEqual(db.query(OwnSale).count(), 0)
+        synced = self.a.get("/store/status").json()
+        self.assertEqual(synced["status"], "synced")
+        with patch("sales_sync.httpx.Client", side_effect=httpx.ConnectError("offline")):
+            self.assertEqual(sales_sync.sync_all()["failed"], 1)
+        self.assertEqual(self.a.get("/store/status").json(), dict(synced, status="failed"))
+        with patch("shopify_oauth.httpx.delete") as revoke:
+            revoke.return_value.status_code = 200
+            self.assertEqual(self.a.delete("/store/disconnect").json(), {"connected": False})
+            self.assertEqual(revoke.call_args.kwargs["headers"]["X-Shopify-Access-Token"], "private-token")
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.scalar(text("SELECT count(*) FROM own_sales")), 0)
+        self.assertEqual(self.a.get("/calibration/results").status_code, 404)

@@ -16,6 +16,7 @@ import ai
 import analytics
 import auth
 import billing
+import calibration
 import catalog
 import onboarding
 import discovery
@@ -26,6 +27,7 @@ import enrich
 import newsletter_ingest
 import pdf_export
 import scraper
+import shopify_oauth
 import signals
 import team
 import trend_agent
@@ -50,6 +52,8 @@ _startup()
 app = FastAPI(title="Pendulum API", version="0.2.0")
 
 app.include_router(auth.router)
+app.include_router(shopify_oauth.router)
+app.include_router(calibration.router)
 app.include_router(signals.router)
 app.include_router(onboarding.router)
 app.include_router(team.router)
@@ -59,7 +63,8 @@ app.include_router(billing.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
 app.add_middleware(
-    CORSMiddleware, allow_origins=auth.allowed_origins(), allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    CORSMiddleware, allow_origins=auth.allowed_origins(), allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
 )
 

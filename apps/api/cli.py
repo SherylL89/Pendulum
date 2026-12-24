@@ -55,9 +55,14 @@ def discovery_job(probe=False):
         return discovery.probe_pending() if probe else discovery.discover()
 
 
+def sync_sales():
+    from sales_sync import sync_all
+    return sync_all()
+
+
 def main(argv=None) -> int:
-    commands = {"discover": discovery_job, "probe-candidates": lambda: discovery_job(True),
-                "collect": collect, "freshness": freshness,
+    commands = {"collect": collect, "freshness": freshness, "sync-sales": sync_sales,
+                "discover": discovery_job, "probe-candidates": lambda: discovery_job(True),
                 "digest-daily": lambda: deliver_digest("daily"),
                 "digest-weekly": lambda: deliver_digest("weekly")}
     parser = argparse.ArgumentParser(description=__doc__)
