@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { fields, inspectFeed, labels, optional, parseFeed, sample, type Field } from "./feed";
+import { dailyCuts, starterCSV, fields, inspectFeed, labels, optional, parseFeed, sample, type Field } from "./feed";
 
 const rights = [
   "The supplier authorizes access and analysis for these retailers and markets.",
@@ -14,11 +14,13 @@ const pageSize = 20;
 
 export default function Feeds() {
   const [source, setSource] = useState({ name: "", feed: demo });
+  const [starter, setStarter] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
 
   async function load(file: File) {
+    setStarter(false);
     setBusy(true);
     setError("");
     try {
@@ -43,12 +45,25 @@ export default function Feeds() {
       <div className="card flex flex-wrap items-center gap-4 p-5">
         <div className="flex-1 min-w-0 basis-64">
           <p className="text-accent font-bold break-all" role="status">
-            {busy ? "Reading CSV…" : error ? "File rejected" : source.name ? "Local preview · " + source.name : "Demo · Synthetic data"}
+            {busy ? "Reading CSV…" : error ? "File rejected" : starter ? "Synthetic · 5 fictional stores · 28 days" : source.name ? "Local preview · " + source.name : "Demo · Synthetic data"}
           </p>
           <p className="mt-1 text-ink/70">UTF-8 CSV · 2 MB · up to 10,000 rows</p>
           {error && <p role="alert" className="text-red-700 mt-2">{error}</p>}
         </div>
-        <label className="btn-accent cursor-pointer focus-within:ring-2 ring-offset-2 ring-accent">
+        <button className="btn-accent" disabled={busy} onClick={() => {
+          setError("");
+          setStarter(true);
+          setSource({ name: "", feed: parseFeed(starterCSV()) });
+          setRevision(r => r + 1);
+        }}>Explore 28 synthetic days</button>
+        {starter && <button className="btn" onClick={() => {
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(new Blob([starterCSV()], { type: "text/csv" }));
+          link.download = "pendulum-synthetic-28-days.csv";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }}>Download demo CSV</button>}
+        <label className="btn cursor-pointer focus-within:ring-2 ring-offset-2 ring-accent">
           Choose CSV
           <input className="sr-only" type="file" disabled={busy} accept=".csv,text/csv" onChange={e => {
             const file = e.target.files?.[0];
@@ -58,6 +73,7 @@ export default function Feeds() {
         </label>
         <button className="btn" disabled={busy} onClick={() => {
           setError("");
+          setStarter(false);
           setSource({ name: "", feed: demo });
           setRevision(r => r + 1);
         }}>Reset to demo</button>
@@ -73,6 +89,9 @@ function Preview({ initial }: { initial: ReturnType<typeof parseFeed> }) {
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [start, setStart] = useState(0);
   const report = useMemo(() => inspectFeed({ ...initial, mapping }), [initial, mapping]);
+  const days = useMemo(() => dailyCuts(report), [report]);
+  const recent = days.slice(-28);
+  const peak = Math.max(1, ...recent.map(d => d.cuts));
   const { records, gaps, missing } = report;
   const flagged = records.filter(r => r.issues.length);
   const shown = issuesOnly ? flagged : records;
@@ -100,6 +119,22 @@ function Preview({ initial }: { initial: ReturnType<typeof parseFeed> }) {
       </div>)}
     </dl>
 
+    {recent.length > 1 && <section className="card p-5 space-y-3">
+      <h2 className="text-xl font-bold">Observed price cuts</h2>
+      <p className="text-ink/75">{recent[0].date} to {recent[recent.length - 1].date} · Only valid, in-stock variants matched across consecutive days in the same store, market and currency.</p>
+      <div className="flex items-end gap-1 h-24 border-b border-ink/20" aria-hidden="true">
+        {recent.map(d => <div key={d.date} className="flex-1 bg-accent rounded-t-sm"
+          title={d.date + " · " + (d.paired ? d.cuts + " cuts from " + d.paired + " pairs" : "No pairs")}
+          style={{ height: d.paired ? Math.max(2, d.cuts * 100 / peak) + "%" : "0%" }} />)}
+      </div>
+      <p className="font-bold">{recent.reduce((n,d) => n+d.cuts,0)} variant price cuts across {recent.reduce((n,d) => n+d.paired,0).toLocaleString()} daily comparisons</p>
+      <details><summary className="cursor-pointer text-accent font-semibold">Daily coverage and cuts</summary>
+        <table className="w-full text-left text-xs sm:text-sm mt-2">
+          <thead><tr><th>Date</th><th>In stock</th><th>Paired</th><th>Cuts</th></tr></thead>
+          <tbody>{recent.map(d => <tr key={d.date}><td>{d.date}</td><td>{d.seen}</td><td>{d.paired}</td><td>{d.paired ? d.cuts : "—"}</td></tr>)}</tbody>
+        </table>
+      </details>
+    </section>}
     <section className="card p-5 space-y-4">
       <h2 className="text-xl font-bold">Column mapping</h2>
       <p>Counts show filled cells before validation. Each column can serve one field. Reassigning it clears the previous selection.</p>

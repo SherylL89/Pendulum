@@ -306,3 +306,5 @@ The collector retains one successful snapshot per store per UTC date. A complete
 ### Build 12 · Source permissions
 
 See [collection permissions](collection-rights.md) for the discovery and refresh checks, staged rollout and isolated structured-data pilot. Existing shared catalog history remains separate from collection eligibility.
+
+Builds 12C–E add an operator-only [batch collector, reconciliation and optional triage](collection-rights.md) plus a [browser-only starter dataset](retailer-feeds.md). Both paths stay outside live analytics.

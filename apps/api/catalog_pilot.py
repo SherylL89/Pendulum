@@ -99,10 +99,15 @@ def sample(url):
         http.load_robots(root)
         if not http.allowed(url):
             raise PermissionError("robots.txt disallows this page")
-        result = http.get(url)
-        if result.status_code != 200 or result.headers.get("content-type", "").split(";")[0].lower() != "text/html":
-            raise ValueError(f"Expected HTML, received HTTP {result.status_code}")
-        return inspect_page(result.content) | {"observed_at": datetime.now(timezone.utc).isoformat()}
+        return read_offer_page(http, url)
+
+
+def read_offer_page(http, url):
+    """Use only after grant and robots checks, sharing pacing across pages."""
+    result = http.get(url)
+    if result.status_code != 200 or result.headers.get("content-type", "").split(";")[0].lower() != "text/html":
+        raise ValueError(f"Expected HTML, received HTTP {result.status_code}")
+    return inspect_page(result.content) | {"observed_at": datetime.now(timezone.utc).isoformat()}
 
 
 if __name__ == "__main__":

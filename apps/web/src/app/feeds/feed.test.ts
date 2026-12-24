@@ -55,3 +55,27 @@ test("rejects unreadable, ambiguous and oversized feeds without truncation", () 
   for (const csv of ["", header, "a,A\n1,2", "a,\n1,2", 'a,b\n"bad,x', "a,b\n" + "x".repeat(513) + ",y",
     "a,b\n" + "1,2\n".repeat(10001), "a,b\n1,\0"]) assert.throws(() => parseFeed(csv));
 });
+
+import { dailyCuts, starterCSV } from "./feed";
+
+test("starter has 28 days with comparable price movements and no gaps", () => {
+  const report = inspectFeed(parseFeed(starterCSV()));
+  assert.equal(report.identities, 320);
+  assert.equal(report.records.length, 8960);
+  assert.equal(report.gaps.length, 0);
+  assert.ok(report.records.every(r => !r.issues.length));
+  const days = dailyCuts(report);
+  assert.equal(days.length, 28);
+  assert.equal(days[0].paired, 0);
+  assert.ok(days.some(d => d.cuts > 0));
+});
+
+test("pairs require consecutive valid in-stock prices, stable currency and identity", () => {
+  const next = row.replace("02-28,12", "02-29,10");
+  assert.equal(dailyCuts(check(next, row))[1].cuts, 1);
+  for (const bad of [row.replace("USD","CAD"), row.replace("Fern","Other"), row.replace("02-28","02-27"),
+    row.replace("true","false"), row.replace("12.00","0")]) {
+    assert.equal(dailyCuts(check(bad, next)).at(-1)?.paired, 0);
+  }
+  assert.equal(dailyCuts(check(row,row,next))[0].paired, 0);
+});

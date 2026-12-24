@@ -24,3 +24,11 @@ out=$(mktemp -d)
 node_modules/.bin/tsc --target es2017 --lib dom,esnext --strict --skipLibCheck --module commonjs --esModuleInterop --jsx react-jsx --outDir "$out" src/app/feeds/*.ts*
 NODE_PATH="$PWD/node_modules" node --test "$out/feed.test.js"
 ```
+
+## Starter and monitoring
+
+Choose **Explore 28 synthetic days** to load 8,960 observations for 320 variants from five fictional stores. The 28 dates cover 1–28 November 2026. Download demo CSV always returns the original synthetic rows. Reset restores the original seven-row quality example. The data stays in the browser.
+
+Observed price cuts count variant transitions across consecutive UTC dates for identical retailer, market, product, variant and currency keys. Both observations must be valid, unique and in stock. The chart shows up to 28 dates containing valid in-stock records. Multiple variants can represent one product. A missing observation cannot establish a sale. A reference-price discount alone cannot establish a price cut.
+
+The [operator pilot](collection-rights.md) can export clean single-day files for local preview. No customer files or demo observations are added to the shared catalog.

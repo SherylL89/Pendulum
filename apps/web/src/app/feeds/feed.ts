@@ -119,3 +119,50 @@ export function inspectFeed({ headers, rows, mapping }: ReturnType<typeof parseF
   const coverage = fields.map(key => ({ key, count: records.filter(r => r.values[key]).length }));
   return { records, missing, duplicates, gaps, coverage, identities: series.size };
 }
+
+// Reproducible 28-day benchmark. Every row identifies a fictional store.
+export function starterCSV() {
+  const lines = ["retailer,market,product_id,variant_id,date,price,currency,availability,list_price,size"];
+  const kinds = ["LinenDress", "CottonShirt", "Denim", "WoolCoat"];
+  for (let d = 0; d < 28; d++) {
+    const date = iso(Date.UTC(2026, 10, 1 + d));
+    for (let store = 0; store < 5; store++) {
+      for (let i = 0; i < 32; i++) {
+        const style = kinds[i % 4] + "-" + (i + 1);
+        const list = [140, 80, 120, 240][i % 4] + 15 * store + Math.floor(i / 4) * 5;
+        const starts = 3 + (i * 7 + store * 11) % 37;
+        const discount = d < starts ? 0 : d >= starts + 9 ? 35 : 20;
+        for (const size of ["S", "M"]) {
+          const stock = (i * 3 + store + d + (size === "M" ? 5 : 0)) % 19 > 1;
+          lines.push(["Synthetic Studio " + (store + 1), "US", style, style + "-" + size,
+            date, (list * (100 - discount) / 100).toFixed(2), "USD", stock ? "in_stock" : "out_of_stock", list, size].join(","));
+        }
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
+export function dailyCuts(report: ReturnType<typeof inspectFeed>) {
+  const prior = new Map<string, number>();
+  const days = new Map<string, { date: string; seen: number; paired: number; cuts: number }>();
+  for (const { values: v, issues } of report.records) {
+    if (issues.length || !["in_stock","available","yes","true","1"].includes(normalize(v.availability))) continue;
+    const identity = [v.retailer, v.market, v.product, v.variant, v.currency];
+    const today = days.get(v.date) ?? { date: v.date, seen: 0, paired: 0, cuts: 0 };
+    today.seen++;
+    days.set(v.date, today);
+    prior.set(JSON.stringify([...identity, v.date]), Number(v.price));
+  }
+  for (const [key, price] of prior) {
+    const identity = JSON.parse(key) as string[];
+    const date = identity.pop()!;
+    const yesterday = iso(Date.parse(date) - day);
+    const previous = prior.get(JSON.stringify([...identity, yesterday]));
+    if (previous == null) continue;
+    const today = days.get(date)!;
+    today.paired++;
+    if (price < previous) today.cuts++;
+  }
+  return Array.from(days.values()).sort((a,b) => a.date.localeCompare(b.date));
+}

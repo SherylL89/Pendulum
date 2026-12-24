@@ -48,3 +48,32 @@ Watchlist collection separately rejects redirects during feed retrieval, checks 
 4. Monitor grant expiry, collection failures, missing fields and price agreement. Require a separate, tenant-scoped importer for restricted supplier feeds. No live retailer data or permissions are bundled.
 
 Run `python -m pytest -q tests/test_collection_policy.py tests/test_tenancy.py tests/test_scraper.py tests/test_discovery.py` with TEST_DATABASE_URL unset for local SQLite tests.
+
+## Builds 12C–E · private batch pilot
+
+Run this CLI separately from the API. Only use synthetic fixtures or data covered by documented permissions. Never set the live API's grant variable to enable an isolated pilot. There is no background job. Source rights, US scope, reference independence, retention and permission for local exports require human confirmation.
+
+From apps/api, test the local feed path in a temporary working directory with this synthetic example.
+
+```sh
+work=$(mktemp -d)
+printf '%s\n' 'item_group_id,id,price,availability' 'D12,D12-S,90.00 USD,in_stock' > "$work/reference.csv"
+printf '%s\n' 'Style,SizeSKU,USDPrice,State' 'D12,D12-S,90 USD,in_stock' > "$work/feed.csv"
+cat > "$work/profile.json" <<'JSON'
+{
+  "retailer": "SyntheticStore", "market": "US", "date": "2026-01-01",
+  "reference_id": "fixture-1", "through": "2099-01-01",
+  "analysis_authorized": true, "local_export_authorized": true,
+  "columns": {"item_group_id":"Style","id":"SizeSKU","price":"USDPrice","availability":"State"}
+}
+JSON
+python -m catalog_batch "$work/profile.json" --reference "$work/reference.csv" --supplier "$work/feed.csv" --output "$work/sample.csv"
+```
+
+Each retailer profile can map four distinct supplier fields. Exclude personal information and all extra columns. Require a stable product ID, variant SKU, unconditional price with USD suffix and explicit in_stock or out_of_stock. The independent reference uses the four canonical headers shown above. Files are UTF-8 with up to 10,000 rows and 2 MB. Operator fields in the profile describe a review decision, not a contract or an automatic rights check.
+
+For a web pilot, omit --supplier and set the observation date to the current UTC date. Add a pages object to the profile mapping each exact product URL to one stable product ID. Use only single-product pages and their own variants. Recommendations or unrelated product markup can contaminate the sample. Each URL needs its own current JSON-LD grant in the operator process. Verify that permission covers the batch frequency and output use. All URLs are checked before making a request. The CLI processes at most 100 pages on one origin sequentially, with one robots check, shared pacing and no retry. A blocked request stops the run. A product page never establishes full catalog coverage.
+
+The JSON report gives variant coverage against the reference, exact price agreement on matched keys and issue counts. The 95% and 98% thresholds are pilot indicators only. Any issue blocks export, even if the percentages pass. Exit 0 means clean, 2 means review or invalid arguments and 1 indicates a stopped operation. A clean file written with --output is private and cannot replace a previous file. Remove it on schedule. The report always marks catalog completeness false. No database imports, dashboards or sellout inferences result.
+
+Triage defaults to local suggestions. Only --ai plus external_triage_authorized set to true can request a model call, subject to the existing API key, spend cap and cost logging. The model receives predefined diagnostic codes and counts. It can only change their priority, with invalid output falling back to local rules. No URLs, merchant names, product fields, raw markup, generated code or automatic fixes. Review any proposed action independently.
