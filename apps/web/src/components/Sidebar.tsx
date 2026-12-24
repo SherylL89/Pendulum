@@ -11,6 +11,7 @@ const NAV = [
   { href: "/dashboard", label: "Dashboard" },
   { href: "/signals", label: "Signals" },
   { href: "/watchlists", label: "Watchlists" },
+  { href: "/reports", label: "Reports" },
   { href: "/performance", label: "Performance" },
   { href: "/collections", label: "Collection" },
   { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },

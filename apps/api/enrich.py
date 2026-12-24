@@ -258,7 +258,7 @@ def _classify_batch(items: list[dict]) -> dict[int, dict] | None:
         'Return JSON: {"results":[{"id":int,"category":str,"subcategory":str,"material":str,'
         '"color":str,"print":str}]}\n\n'
         + json.dumps([{"id": item["id"], **item["inputs"]} for item in items], ensure_ascii=False),
-        max_tokens=MAX_TOKENS,
+        max_tokens=MAX_TOKENS, purpose="enrich",
     )
     if not isinstance(result, dict) or not isinstance(result.get("results"), list):
         return None
@@ -284,7 +284,7 @@ def _classify_print_vision(image_url: str) -> str | None:
     result = ai._ask_json([
         {"type": "image", "source": {"type": "url", "url": image_url}},
         {"type": "text", "text": f'Identify the print/pattern of this garment. JSON: {{"print": one of {PRINTS}}}'},
-    ], max_tokens=100)
+    ], max_tokens=100, purpose="enrich_print")
     return _one_of(result.get("print"), PRINTS) if isinstance(result, dict) else None
 
 

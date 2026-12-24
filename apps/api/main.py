@@ -26,11 +26,11 @@ import embeddings
 import enrich
 import newsletter_ingest
 import pdf_export
+import reports
 import scraper
 import shopify_oauth
 import signals
 import team
-import trend_agent
 import watchlists
 from db import SessionLocal, engine, get_db
 from freshness import source_freshness
@@ -60,6 +60,7 @@ app.include_router(team.router)
 app.include_router(watchlists.router)
 app.include_router(discovery.router)
 app.include_router(billing.router)
+app.include_router(reports.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
 app.add_middleware(
@@ -369,12 +370,6 @@ def trends(db: Session = Depends(get_db)):
         {"id": t.id, "title": t.title, "kind": t.kind, "season": t.season,
          "summary": t.summary, "body": t.body} for t in rows
     ]
-
-
-@app.post("/trends/generate")
-def generate_trend():
-    """Run the full trend agent: gather → draft → verify (retry) → publish."""
-    return trend_agent.run_trend_agent()
 
 
 @app.get("/trends/{tid}/pdf")

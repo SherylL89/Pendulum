@@ -125,7 +125,7 @@ def run(reset: bool = False):
                 title=f"Dior Fashion Show 2026 — Look {i + 1}" if kind == "industry" else f"TikTok Micro-trend #{i + 1}",
                 kind=kind, season=season,
                 summary="Sculptural silhouettes and acid accents dominate.",
-                body="Report body. Generate live reports via POST /trends/generate.",
+                body="Report body. Generate live reports via POST /reports/generate.",
             ))
 
     db.commit()

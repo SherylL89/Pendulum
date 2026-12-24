@@ -76,9 +76,11 @@ The API and CLI read the process environment. Only Docker Compose loads `.env`.
 | `ALLOWED_ORIGINS` | Production | Comma-separated web origins. Defaults to `http://localhost:3000` |
 | `NEXT_PUBLIC_API_URL` | Production | API address for the web app, read at build time. Defaults to `http://localhost:8000` |
 | `SCRAPE_SOURCES` | Collection | JSON list of Shopify feeds to collect |
-| `ANTHROPIC_API_KEY` | Optional | Claude features. Without it, products are normalized by keyword rules |
 | `OPERATOR_TENANT_ID` | Operators | Tenant whose admins may use `/admin/*`, `/discovery/*`, `/sources/health`, `/health/db` and `/health/freshness`. Unset, nobody can |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_WEB_URL` | Team invites | Email delivery and the web address its links open |
+| `ANTHROPIC_API_KEY` | Optional | Claude features. Without it, products are normalized and reports written by rules |
+| `LLM_DAILY_SPEND_CAP_USD` | Optional | Claude calls of all tenants stop for the day (UTC) at this spend. Defaults to 20 |
+| `AGENT_MAX_TOKENS`, `AGENT_MODEL` | Optional | Tokens per trend report (120000, a sixth of them output) and its model (`claude-sonnet-4-6`) |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_API_URL` | Digests only | Email delivery, see [Daily and weekly digests](#daily-and-weekly-digests) |
 | `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `ENCRYPTION_KEY`, `PUBLIC_API_URL` | Own store only | Shopify installation and sales sync, see [Shopify store connection](#shopify-store-connection) |
 | `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | Optional | Port defaults to 587. Set the user and password if your server requires a login |
@@ -94,7 +96,7 @@ collection is logged and leaves the previous prices in place.
 | Feature | Powered by | Env vars |
 |---|---|---|
 | Image tagging (Find Similar upload) | Claude vision | `ANTHROPIC_API_KEY` |
-| Trend agent (gather → draft → verify → publish, retries) | Claude | `ANTHROPIC_API_KEY` |
+| [Trend reports](#trend-reports) with verified figures | Claude with read-only tools, else fixed rules | `ANTHROPIC_API_KEY` |
 | Vector similarity search | pgvector + Voyage/OpenAI embeddings | `VECTOR_DATABASE_URL`, `VOYAGE_API_KEY` |
 | Daily collection (Shopify `/products.json`, v2 schema) | httpx, no AI | `SCRAPE_SOURCES` |
 | Product normalization (category, material, color, print) after collection | Claude, else retryable keyword rules | `ANTHROPIC_API_KEY` |
@@ -222,7 +224,7 @@ active source last succeeded more than 26 hours ago. A source without any succes
 counts from when it was added. `GET /health/freshness` reports the same to operators. Alert on HTTP errors, an empty array, or any
 `overdue: true`. Each entry includes the canonical `source` URL and `last_run`
 completion timestamp (null for no success). The API starts no scheduler.
-IMAP and weekly trends remain manual until separately scheduled.
+IMAP and trend reports remain manual until separately scheduled.
 
 ## Signals and derived views
 
@@ -278,6 +280,33 @@ and `customer.subscription.deleted` events. Then set `STRIPE_SECRET_KEY`, `STRIP
 
 Enterprise is assigned by an operator, and Stripe events never change it:
 `UPDATE tenants SET plan = 'enterprise' WHERE id = <tenant>`.
+
+## Trend reports
+
+`POST /reports/generate` starts a report in the background and returns its `job_id`.
+`GET /reports/{id}` returns the progress, then the report with its evidence, and `GET /reports` lists
+past ones. The body `{"depth": "complex"}` uses Claude Opus instead of `AGENT_MODEL`.
+
+The agent queries the tenant's watched sources, newsletters and earlier reports with read-only tools.
+It never writes a figure: it names a field of a tool result, and the API fills in the value. A figure it
+types itself, or a claim without evidence, is marked `[unverified]`.
+
+| Limit | Value |
+|---|---|
+| Per run | 12 model calls, 40 tool calls, `AGENT_MAX_TOKENS` and 10 minutes |
+| Per tenant | One report at a time. One per seven days on the Free plan, unlimited on others |
+| All tenants | `LLM_DAILY_SPEND_CAP_USD`, which also covers enrichment, image tagging and newsletters |
+
+Every Claude call is logged in `llm_calls` with its tokens, estimated cost, tenant and purpose. If the
+daily spend cannot be read, Claude calls are blocked. Restricted PostgreSQL roles therefore need these grants,
+plus usage of the new ID sequences:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON trend_reports_v2 TO <api_role>;
+GRANT SELECT, INSERT, UPDATE, DELETE ON text_embeddings TO <api_role>;
+GRANT SELECT, INSERT ON llm_calls TO <api_role>, <collector_role>;
+GRANT EXECUTE ON FUNCTION llm_spend_since(timestamptz) TO <api_role>, <collector_role>;
+```
 
 ## Repo layout
 
