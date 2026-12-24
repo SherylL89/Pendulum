@@ -172,6 +172,7 @@ def test_summary_and_cached_filter_refresh(client, monkeypatch):
     assert counts["variants"] == full["metrics"]["variants"] == 2
     assert counts["categories"] == full["metrics"]["categories"]
     assert counts["as_of"] == full["as_of"]
+    assert report(client, days=7)["metrics"] == full["metrics"]
     assert report(client, dimension="brand", offset=1)["items"] == []
     assert report(client, category="Unmatched")["total"] == 0
     assert len(calls) == 1

@@ -6,7 +6,7 @@ its last observation after it leaves the feed. Prices are in the source's own cu
 from collections import defaultdict
 from datetime import date, timedelta
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, cast, func, null, select
 from sqlalchemy.orm import Session, aliased, defer
 
 from freshness import as_utc
@@ -63,7 +63,13 @@ def _facts(period: Period, product_ids=None):
     # Retain historical rows and raw listing counts when a store falls behind.
     live = Source.id.not_in(period.stale) if period.stale else True
     price = case((live, offer_price(now)))
-    paired = and_(live, eligible(now), eligible(then))
+    # Avoid a second snapshot join when no store has a comparable date.
+    if period.baseline:
+        paired = and_(live, eligible(now), eligible(then))
+        current_value = func.sum(case((paired, now.price)))
+        previous_value = func.sum(case((paired, then.price)))
+    else:
+        current_value = previous_value = cast(null(), now.price.type)
     q = (select(Variant.product_id, func.max(now.observed_on).label("observed_on"),
                 func.min(price).label("price"), func.max(price).label("price_max"),
                 func.count(now.id).label("variants"),
@@ -72,15 +78,16 @@ def _facts(period: Period, product_ids=None):
                 # Reconcile the original feed flag separately from eligible discounts.
                 func.max(case((now.compare_at_price > now.price, 1), else_=0)).label("raw_advertised"),
                 func.min(now.feed_position).label("feed_position"),
-                func.sum(case((paired, now.price))).label("price_now"),
-                func.sum(case((paired, then.price))).label("price_then"))
+                current_value.label("price_now"),
+                previous_value.label("price_then"))
          .select_from(now).join(Variant, Variant.id == now.variant_id)
          .join(ProductV2, ProductV2.id == Variant.product_id)
          .join(Source, Source.id == ProductV2.source_id)
-         .outerjoin(then, and_(then.variant_id == now.variant_id,
-                               then.run_id.in_(run_ids(period.baseline)),
-                               then.observed_on < now.observed_on))
          .group_by(Variant.product_id))
+    if period.baseline:
+        q = q.outerjoin(then, and_(then.variant_id == now.variant_id,
+                                  then.run_id.in_(run_ids(period.baseline)),
+                                  then.observed_on < now.observed_on))
     if product_ids is None:
         return q.where(now.run_id.in_(run_ids(period.latest))).subquery()
     last = (select(Variant.product_id, func.max(VariantSnapshot.observed_on).label("observed_on"))

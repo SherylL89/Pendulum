@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useFirstTotals } from "@/lib/useFirstTotals";
 import { api } from "@/lib/api";
 import { formatPrice } from "@/lib/signals";
 
@@ -112,7 +113,7 @@ export default function Assortment() {
   const [ids, setIds] = useState<number[]>([]);
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Report>();
-  const [summary, setSummary] = useState<Summary>();
+  const { data: summary, failed: totalsFailed, ready } = useFirstTotals<Summary>("assortment");
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -127,19 +128,13 @@ export default function Assortment() {
     const c = new AbortController();
     setLoading(true);
     setFailed(false);
-    if (path === "/assortment?offset=0") {
-      setSummary(undefined);
-      // The summary is optional. Older APIs and slow responses must never block detail.
-      api<Summary>("/assortment/summary", { signal: c.signal })
-        .then(result => { if (!c.signal.aborted) setSummary(result); })
-        .catch(() => {});
-    }
+    if (!ready) return;
     api<Report>(path, { signal: c.signal })
       .then(result => { if (!c.signal.aborted) setData(result); })
       .catch(() => { if (!c.signal.aborted) setFailed(true); })
       .finally(() => { if (!c.signal.aborted) setLoading(false); });
     return () => c.abort();
-  }, [path, revision]);
+  }, [path, revision, ready]);
   function filter(key: string, value: string) {
     setFilters(f => ({ ...f, [key]: value }));
     setOffset(0);
@@ -167,7 +162,7 @@ export default function Assortment() {
     {failed && <p role="alert">Unable to load assortment. <button className="underline" onClick={() => setRevision(n => n + 1)}>Retry</button></p>}
     {loading && <p role="status" className={hint}>{data ? "Updating assortment…" :
       summary?.as_of ? `Snapshot · ${summary.as_of} UTC · ${summary.stores} of ${summary.watched} stores. Loading colors, history and style evidence…` :
-      "Loading the latest complete store collections…"}</p>}
+      totalsFailed ? "Quick totals unavailable. Loading the full report…" : "Loading the latest complete store collections…"}</p>}
     {!data && loading && <>
       <Totals counts={summary} />
       <div aria-hidden="true" className="card p-5 space-y-5 motion-safe:animate-pulse">

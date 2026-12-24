@@ -15,6 +15,7 @@ import {
   YAxis,
 } from "recharts";
 import type { ProductT, Tracking } from "@/lib/api";
+import { useFirstTotals } from "@/lib/useFirstTotals";
 import { useApi } from "@/lib/useApi";
 import { Advertised } from "@/components/Price";
 import Swatch from "@/components/Swatch";
@@ -213,7 +214,7 @@ function Stat({
       <div className={`text-3xl font-bold tabular-nums ${highlight ? "text-accent" : ""}`}>
         {value ?? "—"}
       </div>
-      {sub && <div className="text-xs text-ink/40 mt-1">{sub}</div>}
+      {sub && <div className="text-xs text-ink/70 mt-1">{sub}</div>}
     </div>
   );
 }
@@ -620,7 +621,17 @@ export default function MarkdownsPage() {
   const summaryQ = new URLSearchParams({ days: String(days) });
   if (category) summaryQ.set("category", category);
   if (sourceId) summaryQ.set("source_id", sourceId);
-  const { data: summary, failed: summaryFailed } = useApi<MarkdownSummary>(`/markdowns?${summaryQ}`);
+  const totals = useFirstTotals<{
+    as_of: string | null; eligible: number; discounted: number; covered: number; listings: number;
+  }>("markdowns");
+  const { data: summary, failed: summaryFailed, reload } = useApi<MarkdownSummary>(
+    totals.ready ? `/markdowns?${summaryQ}` : null
+  );
+  // The initial counts apply to all stores and categories, never a filtered view.
+  const [initial, setInitial] = useState(true);
+  useEffect(() => { if (summary) setInitial(false); }, [summary]);
+  const quick = initial && !sourceId && !category ? totals.data : undefined;
+  const loadDetails = !!summary?.all_listings;
 
   // Persist filter options while summary reloads
   const [filterOpts, setFilterOpts] = useState<MarkdownSummary["filters"]>({
@@ -637,7 +648,7 @@ export default function MarkdownsPage() {
   if (sourceId) attrQ.set("source_id", sourceId);
   if (kindFilter && attrDim !== "Kind") attrQ.set("kind_filter", kindFilter);
   const { data: attrBreakdown, failed: attrFailed } = useApi<AttributeBreakdown>(
-    `/attribute-markdowns?${attrQ}`
+    loadDetails ? `/attribute-markdowns?${attrQ}` : null
   );
 
   // Product list — switches to attribute endpoint when a value is selected
@@ -669,7 +680,7 @@ export default function MarkdownsPage() {
     ? `/attribute-markdowns/products?${attrProdQ}`
     : `/markdowns/products?${prodQ}`;
 
-  const { data: products, failed: productsFailed } = useApi<ProductList>(productsUrl);
+  const { data: products, failed: productsFailed } = useApi<ProductList>(loadDetails ? productsUrl : null);
 
   const resetFilters = () => {
     setCategory("");
@@ -735,8 +746,26 @@ export default function MarkdownsPage() {
         ))}
       </div>
 
-      {summaryFailed && <p role="alert" className="text-sm">Unable to load data.</p>}
-      {!d && !summaryFailed && <p className="text-sm text-ink/60">Loading…</p>}
+      {summaryFailed && <p role="alert" className="text-sm">Unable to load the full report. <button className="underline" onClick={reload}>Retry</button></p>}
+      {!d && <>
+        {!summaryFailed && <p role="status" className="text-sm text-ink/70">
+          {quick?.as_of ? `Latest collection ${formatDate(quick.as_of)} · Loading price history and charts…`
+            : totals.failed && initial ? "Quick totals unavailable. Loading the full report…" : "Loading markdowns…"}
+        </p>}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {quick && <>
+            <Stat label="Eligible products" value={quick.eligible} sub={`Of ${quick.listings} listings`} />
+            <Stat label="Advertised discounts" highlight
+              value={quick.covered ? `${(100 * quick.discounted / quick.eligible).toFixed(1)}%` : "—"}
+              sub={quick.covered ? `${quick.discounted} of ${quick.eligible} eligible` : "No comparison prices"} />
+          </>}
+          {!summaryFailed && ["Eligible products", "Advertised discounts", "Actual price drops", "Discounted when first observed"].slice(quick ? 2 : 0).map(label =>
+            <div key={label} className="card p-4" aria-hidden="true">
+              <p className="text-sm text-ink/70">{label}</p>
+              <div className="mt-3 h-7 w-2/3 rounded bg-ink/10 motion-safe:animate-pulse" />
+            </div>)}
+        </div>
+      </>}
 
       {d && d.tracking.sources === 0 && (
         <div className="card p-8 text-sm">
@@ -776,8 +805,8 @@ export default function MarkdownsPage() {
             />
             <Stat
               label="Advertised discounts"
-              value={d.total ? `${d.advertised.penetration_pct}%` : "—"}
-              sub={`${d.advertised.count} of ${d.total} eligible${d.advertised.avg_discount_pct != null ? ` · avg ${d.advertised.avg_discount_pct}% off` : ""}`}
+              value={d.total > d.missing_compare ? `${d.advertised.penetration_pct}%` : "—"}
+              sub={d.total === d.missing_compare ? "No comparison prices" : `${d.advertised.count} of ${d.total} eligible${d.advertised.avg_discount_pct != null ? ` · avg ${d.advertised.avg_discount_pct}% off` : ""}`}
               highlight
             />
             <Stat

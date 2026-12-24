@@ -13,6 +13,7 @@ import billing
 import derived
 import enrich
 import scraper
+import report_cache
 import signals
 from auth import current_tenant
 from db import SessionLocal, get_db
@@ -138,6 +139,8 @@ def _run(tenant_id, ids, job):
             if not _save(tenant_id, job):
                 return
         job["status"] = "success" if job["succeeded"] == len(ids) else "partial"
+        if job["succeeded"]:
+            report_cache.warm(tenant_id)
         if not job["succeeded"]:
             job["status"] = "failed"
         elif not derived.refresh() or job["incomplete"]:
@@ -221,6 +224,7 @@ def _run_single(tenant_id: int, source_id: int, canonical_url: str, retry_job: d
         if result["complete"]:
             retry_job["status"] = "success"
             enrich.categorize_new(source_id)
+            report_cache.warm(tenant_id)
             derived.refresh()
         elif result.get("items", 0) > 0:
             retry_job["status"] = "partial"

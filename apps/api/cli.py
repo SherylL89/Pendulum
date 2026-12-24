@@ -22,6 +22,9 @@ def collect() -> dict:
         except Exception as exc:
             print(f"ERROR: enrichment failed: {type(exc).__name__}: {exc}")
             enrichment = {"error": type(exc).__name__}
+        if result["items"]:
+            import report_cache
+            report_cache.warm()
     return {
         "status": "success" if result["mode"] == "live" and not result["failures"]
         and result["derived_refreshed"] else "failed",

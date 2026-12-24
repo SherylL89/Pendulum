@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
 from sqlalchemy import select, text
+from sqlalchemy.orm import undefer
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette._utils import get_route_path
@@ -79,7 +80,7 @@ def authenticate(header: str) -> Profile:
             claims = jwt.decode(token, signing_key(), algorithms=["HS256"],
                                 options={"require": ["sub", "exp", "iat", "tenant_id"]})
             with SessionLocal(tenant_id=claims["tenant_id"]) as db:
-                user = db.get(User, int(claims["sub"]))
+                user = db.get(User, int(claims["sub"]), options=[undefer(User.password_hash)])
                 if user and user.password_hash and user.role in ("admin", "member", "viewer"):
                     return Profile.model_validate(user)
         except (jwt.InvalidTokenError, TypeError, ValueError):

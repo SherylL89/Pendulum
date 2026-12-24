@@ -2,8 +2,8 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    JSON, CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, LargeBinary, Numeric, String, Text,
-    UniqueConstraint, false, func, true,
+    JSON, CheckConstraint, Column, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, LargeBinary, Numeric, String, Text,
+    Index, Table, UniqueConstraint, false, func, true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -18,6 +18,9 @@ class Tenant(Base):
     __tablename__ = "tenants"
     company: Mapped[str] = mapped_column(String(120), server_default="")
     setup_step: Mapped[int] = mapped_column(server_default="1")
+    report_counts: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+    assortment_report: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+    markdown_report: Mapped[dict | None] = mapped_column(JSON, deferred=True)
     watchlist_refresh: Mapped[dict | None] = mapped_column(JSON, deferred=True)
     plan: Mapped[str] = mapped_column(String(20), server_default="free")  # a key of plans.json
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
@@ -124,6 +127,7 @@ class Collection(TenantOwned, Base):
 
 class LegacyNewsletter(TenantOwned, Base):
     __tablename__ = "v1_newsletters"
+    __table_args__ = (Index("uq_newsletter_owner", "tenant_id", "id", unique=True),)
     id: Mapped[int] = mapped_column(primary_key=True)
     brand: Mapped[str] = mapped_column(String(120))
     subject: Mapped[str] = mapped_column(String(255))
@@ -131,6 +135,19 @@ class LegacyNewsletter(TenantOwned, Base):
     received_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     body: Mapped[str] = mapped_column(Text, default="")
     read: Mapped[int] = mapped_column(Integer, default=0)  # 0 unread / 1 read
+
+
+# Revision 0014 is used by the Core inbox writer. Keep its table in the schema
+# metadata so Alembic never proposes dropping receipt history on autogenerate.
+Table(
+    "newsletter_receipts", Base.metadata,
+    Column("tenant_id", Integer, primary_key=True),
+    Column("receipt", String(64), primary_key=True),
+    Column("newsletter_id", Integer, nullable=False),
+    ForeignKeyConstraint(["tenant_id", "newsletter_id"], ["v1_newsletters.tenant_id", "v1_newsletters.id"],
+                         ondelete="CASCADE"),
+    Index("ix_newsletter_receipt_owner", "tenant_id", "newsletter_id"),
+)
 
 
 class ScrapeRun(Base):

@@ -6,16 +6,17 @@ from statistics import median
 from threading import Lock
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, case, func, or_, select
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy import and_, case, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 import auth
+import report_cache
 from db import get_db
 from fashion_rules import classify
 from freshness import as_utc
 from markdown_intelligence import _quantiles
-from models import ProductV2 as Product, Source, SourceRun as Run, Variant, VariantSnapshot as Snap
+from models import ProductV2 as Product, Source, Tenant, SourceRun as Run, Variant, VariantSnapshot as Snap
 from pricing import CURRENCIES, eligible, fresh_since, market
 from signals import _watched
 
@@ -73,7 +74,11 @@ def _coverage(db, tenant_id, selected, days, requested_scope):
                func.count(Product.normalized_category), func.sum(Product.enrichment_version))
         .where(Product.source_id.in_(included)).group_by(Product.source_id).order_by(Product.source_id)
     ))
-    version = (db.get_bind(), tenant_id, days, panel, tuple(sorted(versions)), metadata)
+    # Different lookbacks with the same included dates and cutoff equality
+    # produce the same prior, missing and recent statuses.
+    boundary = end - days * DAY
+    window = tuple(sorted({d for runs in dates.values() for d in runs if d >= boundary}))
+    version = (db.get_bind(), tenant_id, window, boundary in window, panel, tuple(sorted(versions)), metadata)
     return stores, end, start, dates, version
 
 
@@ -99,6 +104,15 @@ def _history(db, run_ids, source_ids, start):
         func.max(case((and_(valid, Snap.compare_at_price > Snap.price), 1), else_=0)).label("sale"),
     ).group_by(Variant.product_id, Snap.observed_on).subquery()
     c = daily.c
+    if len(run_ids) == len(source_ids):
+        # Every included store has just the common snapshot. No lag or window
+        # scan is needed, but entry prices and compare-at evidence still matter.
+        return (select(daily, Snap.price.label("anchor_price"), Snap.compare_at_price,
+                       literal(1).label("sightings"), c.day.label("last"),
+                       literal(0).label("prior"), literal(None).label("stop_day"))
+                .outerjoin(Snap, and_(Snap.variant_id == c.anchor, Snap.observed_on == c.day))
+                .order_by(c.pid).execution_options(yield_per=2000))
+
     def lag(value):
         return func.lag(value, type_=value.type).over(partition_by=c.pid, order_by=c.day)
 
@@ -200,6 +214,7 @@ def _catalog(db, stores, dates, start, end, days):
     sources = list(dates)
     products, colors = _products(db, ids, sources)
     history_query = _history(db, ids, sources, start)
+    baseline_counts = {}
     for pid, observations in groupby(db.execute(history_query), key=lambda r: r.pid):
         rows = list(observations)
         p = products[pid]
@@ -212,7 +227,9 @@ def _catalog(db, stores, dates, start, end, days):
         prior = bool(rows[0].prior)
         if not present and last < end - days * DAY:
             continue
-        baseline = sum(first - i * DAY in runs for i in range(1, BASELINE + 1))
+        if (sid, first) not in baseline_counts:
+            baseline_counts[sid, first] = sum(first - i * DAY in runs for i in range(1, BASELINE + 1))
+        baseline = baseline_counts[sid, first]
         sightings = rows[0].sightings
         gap = sightings < sum(first <= d <= last for d in runs)
         recent = first > end - days * DAY
@@ -302,14 +319,13 @@ def _metrics(rows):
 # active stores and complete runs, including same-day replacements and freshness.
 _cache = OrderedDict()
 _guard = Lock()
-_builds = {kind: [Lock() for _ in range(16)] for kind in ("catalog", "summary")}
+_builds = [Lock() for _ in range(16)]
 _MAX_ROWS = 26000
 
 
 def _cached(key, build, cost):
     # Serialize identical cold requests without holding the cache lock during SQL.
-    locks = _builds[key[0]]
-    with locks[hash(key) % len(locks)]:
+    with _builds[hash(key) % len(_builds)]:
         with _guard:
             if key in _cache:
                 _cache.move_to_end(key)
@@ -326,27 +342,19 @@ def _cached(key, build, cost):
 
 
 @router.get("/summary")
-def summary(tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db)):
-    """Initial unfiltered totals without color classification or historical windows."""
-    stores, end, _, dates, version = _coverage(db, tenant_id, None, 28, None)
+def summary(response: Response, tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db)):
+    totals = report_cache.counts(db, tenant_id, response)
+    return {k: totals[k] for k in ("as_of", "stores", "watched", "styles", "variants", "categories")}
 
-    def counts():
-        if not dates:
-            return 0, 0, 0
-        runs = [history[end] for history in dates.values()]
-        query = _observations(
-            runs, list(dates), func.count(Variant.product_id.distinct()), func.count(),
-            func.count(func.nullif(func.nullif(Product.normalized_category, ""), UNKNOWN).distinct()),
-        )
-        return tuple(db.execute(query).one())
 
-    styles, variants, categories = _cached(("summary", version), counts, lambda _: 1)
-    return dict(as_of=end, stores=len(dates), watched=len(stores), styles=styles,
-                variants=variants, categories=categories)
+def default_report(db, tenant_id, response=None):
+    return report_cache.load(db, tenant_id, Tenant.assortment_report,
+                             lambda db, *_: _report(db, tenant_id), response)
 
 
 @router.get("")
 def assortment(
+    response: Response,
     tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db),
     source_id: Annotated[list[int] | None, Query(max_length=100)] = None,
     days: Annotated[int, Query(ge=1, le=89)] = 28,
@@ -356,6 +364,16 @@ def assortment(
     scope: str | None = None, status: str | None = None, timing: str | None = None,
     offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
+    if (days == 28 and dimension == "category" and offset == 0 and limit == 25
+            and not any((source_id, category, subcategory, brand, material, color, silhouette, scope, status, timing))):
+        return default_report(db, tenant_id, response)
+    return _report(db, tenant_id, source_id, days, dimension, category, subcategory, brand,
+                   material, color, silhouette, scope, status, timing, offset, limit)
+
+
+def _report(db, tenant_id, source_id=None, days=28, dimension="category", category=None,
+            subcategory=None, brand=None, material=None, color=None, silhouette=None,
+            scope=None, status=None, timing=None, offset=0, limit=25):
     stores, end, start, dates, version = _coverage(db, tenant_id, source_id, days, scope)
     selected = list(dates)
     matched = {sid for sid in selected if stores[sid]["matched"]}

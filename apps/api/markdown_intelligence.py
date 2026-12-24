@@ -17,18 +17,21 @@ NOTE ON COVERAGE
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
 import auth
+import report_cache
 from catalog import Listing
 from pricing import CURRENCIES, eligible, market, percentage
 from db import get_db
-from models import ProductV2, Source, SourceRun, Variant, VariantSnapshot
+from models import Tenant, ProductV2, Source, SourceRun, Variant, VariantSnapshot
 from signals import CATEGORY, UNKNOWN_CURRENCY, _tracking, _watched
 
 router = APIRouter(prefix="/markdowns")
@@ -125,62 +128,80 @@ _DROP_NOTE_NONE = (
 )
 
 
+@dataclass
+class _Stats:
+    total: int = 0
+    covered: int = 0
+    adv_count: int = 0
+    comparable: int = 0
+    drop_count: int = 0
+    discounts: float = 0
+    drops: float = 0
+
+    def add(self, row):
+        self.total += 1
+        if row.discount_pct is not None:
+            self.covered += 1
+            if row.discount_pct > 0:
+                self.adv_count += 1
+                self.discounts += float(row.discount_pct)
+        if row.price_then and row.price_then > 0:
+            self.comparable += 1
+            if row.price_now < row.price_then:
+                self.drop_count += 1
+                self.drops += float(row.drop_pct)
+
+    @property
+    def avg_adv(self):
+        return self.discounts / self.adv_count if self.adv_count else None
+
+    @property
+    def avg_drop_pct(self):
+        return self.drops / self.drop_count if self.drop_count else None
+
+    def breakdown(self):
+        return dict(total=self.total, missing_compare=self.total - self.covered,
+                    discounted=self.adv_count, discounted_pct=round(self.adv_count / self.total * 100, 1),
+                    avg_discount_pct=percentage(self.avg_adv), comparable=self.comparable,
+                    price_drops=self.drop_count,
+                    price_drop_pct=round(self.drop_count / self.comparable * 100, 1) if self.comparable else None)
+
+
 def _aggregate(db: Session, listing: Listing, category: str | None, source_id: int | None) -> dict:
     if not listing.period.latest:
         return _empty()
 
     base = _build_base(listing, category, source_id)
-    all_count, raw_advertised = db.execute(select(
-        func.count(), func.coalesce(func.sum(base.c.raw_advertised), 0)).select_from(base)).one()
-    base = select(base).where(base.c.price.is_not(None)).subquery()
+    # Read the matched-variant facts once. Currency quantiles already require one
+    # value per eligible product, so collect the other breakdowns in that pass.
     bc = base.c
-
-    _has_drop = and_(bc.price_then > 0, bc.price_now < bc.price_then)
-    _is_comparable = bc.price_then > 0
-
-    # --- Overall aggregate (single SQL query) ---
-    agg = db.execute(select(
-        func.count().label("total"),
-        func.count(bc.discount_pct).label("covered"),
-        func.coalesce(func.sum(case((bc.discount_pct > 0, 1), else_=0)), 0).label("adv_count"),
-        func.avg(case((bc.discount_pct > 0, bc.discount_pct))).label("avg_adv"),
-        func.coalesce(func.sum(case((_is_comparable, 1), else_=0)), 0).label("comparable"),
-        func.coalesce(func.sum(case((_has_drop, 1), else_=0)), 0).label("drop_count"),
-        func.avg(case((_has_drop, (1.0 - bc.price_now / bc.price_then) * 100.0))).label("avg_drop_pct"),
-    ).select_from(base)).one()
-
-    total = int(agg.total or 0)
-    adv_count = int(agg.adv_count or 0)
-    comparable = int(agg.comparable or 0)
-    drop_count = int(agg.drop_count or 0)
-
-    # --- Discount tiers (SQL) ---
-    tier_rows = db.execute(
-        select(_tier_case(bc.discount_pct).label("tier"), func.count().label("n"))
-        .select_from(base)
-        .group_by("tier")
-    ).all()
-    tier_map = {r.tier: r.n for r in tier_rows}
-    tier_order = ["Up to 20%", "20–40%", "40–60%", "Over 60%"]
-    adv_tiers = [
-        {
-            "tier": t,
-            "count": tier_map.get(t, 0),
-            "pct": round(tier_map.get(t, 0) / total * 100, 1) if total else 0,
-        }
-        for t in tier_order
-    ]
-
-    # --- By currency: quantiles need Python, so fetch (currency, price, discount_pct) rows ---
-    cur_rows = db.execute(select(bc.source_url, bc.currency, bc.price, bc.discount_pct).select_from(base)).all()
-    by_cur: dict[tuple, dict] = {}
-    for r in cur_rows:
-        cur = r.currency or "Unknown"
-        entry = by_cur.setdefault((cur, market(r.source_url) or r.source_url), {"prices": [], "disc_pcts": []})
-        if r.price is not None:
-            entry["prices"].append(float(r.price))
+    drop = case((and_(bc.price_then > 0, bc.price_now < bc.price_then),
+                 (1.0 - bc.price_now / bc.price_then) * 100.0))
+    query = select(base, _tier_case(bc.discount_pct).label("tier"), drop.label("drop_pct"))
+    all_count = raw_advertised = 0
+    agg = _Stats()
+    categories, stores = defaultdict(_Stats), defaultdict(_Stats)
+    tier_map = Counter()
+    by_cur = {}
+    for r in db.execute(query.execution_options(yield_per=4000)):
+        all_count += 1
+        raw_advertised += r.raw_advertised or 0
+        if r.price is None:
+            continue
+        agg.add(r)
+        categories[r.category].add(r)
+        stores[(r.source_id, r.source_url, r.currency)].add(r)
+        tier_map[r.tier] += 1
+        key = (r.currency or "Unknown", market(r.source_url) or r.source_url)
+        entry = by_cur.setdefault(key, {"prices": [], "disc_pcts": []})
+        entry["prices"].append(float(r.price))
         if r.discount_pct and r.discount_pct > 0:
             entry["disc_pcts"].append(float(r.discount_pct))
+
+    total, adv_count = agg.total, agg.adv_count
+    comparable, drop_count = agg.comparable, agg.drop_count
+    adv_tiers = [dict(tier=t, count=tier_map[t], pct=round(tier_map[t] / total * 100, 1) if total else 0)
+                 for t in ("Up to 20%", "20–40%", "40–60%", "Over 60%")]
 
     by_currency = []
     for (cur, scope), e in sorted(by_cur.items(), key=lambda x: -len(x[1]["prices"])):
@@ -196,63 +217,11 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
             **(q_data or {}),
         })
 
-    # --- By category (SQL) ---
-    cat_rows = db.execute(select(
-        bc.category,
-        func.count().label("total"),
-        func.count(bc.discount_pct).label("covered"),
-        func.coalesce(func.sum(case((bc.discount_pct > 0, 1), else_=0)), 0).label("adv_count"),
-        func.avg(case((bc.discount_pct > 0, bc.discount_pct))).label("avg_adv"),
-        func.coalesce(func.sum(case((_is_comparable, 1), else_=0)), 0).label("comparable"),
-        func.coalesce(func.sum(case((_has_drop, 1), else_=0)), 0).label("drop_count"),
-    ).select_from(base).group_by(bc.category).order_by(func.count().desc())).all()
-
-    by_category = [
-        {
-            "category": r.category,
-            "total": r.total, "missing_compare": r.total - r.covered,
-            "discounted": r.adv_count,
-            "discounted_pct": round(r.adv_count / r.total * 100, 1) if r.total else 0,
-            "avg_discount_pct": percentage(r.avg_adv) if r.avg_adv else None,
-            "comparable": r.comparable,
-            "price_drops": r.drop_count,
-            "price_drop_pct": round(r.drop_count / r.comparable * 100, 1) if r.comparable else None,
-        }
-        for r in cat_rows
-    ]
-
-    # --- By store (SQL) ---
-    store_rows = db.execute(select(
-        bc.source_id,
-        bc.source_url,
-        bc.currency,
-        func.count().label("total"),
-        func.count(bc.discount_pct).label("covered"),
-        func.coalesce(func.sum(case((bc.discount_pct > 0, 1), else_=0)), 0).label("adv_count"),
-        func.avg(case((bc.discount_pct > 0, bc.discount_pct))).label("avg_adv"),
-        func.coalesce(func.sum(case((_is_comparable, 1), else_=0)), 0).label("comparable"),
-        func.coalesce(func.sum(case((_has_drop, 1), else_=0)), 0).label("drop_count"),
-    ).select_from(base)
-     .group_by(bc.source_id, bc.source_url, bc.currency)
-     .order_by(func.count().desc())).all()
-
-    period_runs = listing.period.runs
-    by_store = [
-        {
-            "source_id": r.source_id,
-            "url": r.source_url,
-            "currency": r.currency,
-            "total": r.total, "missing_compare": r.total - r.covered,
-            "discounted": r.adv_count,
-            "discounted_pct": round(r.adv_count / r.total * 100, 1) if r.total else 0,
-            "avg_discount_pct": percentage(r.avg_adv) if r.avg_adv else None,
-            "comparable": r.comparable,
-            "price_drops": r.drop_count,
-            "price_drop_pct": round(r.drop_count / r.comparable * 100, 1) if r.comparable else None,
-            "complete_runs": len(period_runs.get(r.source_id, [])),
-        }
-        for r in store_rows
-    ]
+    by_category = [dict(category=name, **stats.breakdown())
+                   for name, stats in sorted(categories.items(), key=lambda x: (-x[1].total, x[0]))]
+    by_store = [dict(source_id=sid, url=url, currency=currency, **stats.breakdown(),
+                     complete_runs=len(listing.period.runs.get(sid, [])))
+                for (sid, url, currency), stats in sorted(stores.items(), key=lambda x: (-x[1].total, x[0]))]
 
     return {
         "total": total, "all_listings": all_count, "missing_compare": total - agg.covered,
@@ -388,8 +357,20 @@ def _day_one_sale(
 
 # ───────────────────────── routes ─────────────────────────
 
+@router.get("/summary")
+def headline(response: Response, tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db)):
+    totals = report_cache.counts(db, tenant_id, response)
+    return {k: totals[k] for k in ("as_of", "eligible", "covered", "discounted", "listings")}
+
+
+def default_report(db, tenant_id, response=None):
+    return report_cache.load(db, tenant_id, Tenant.markdown_report,
+                             lambda db, *_: _report(LOOKBACK_DEFAULT, None, None, tenant_id, db), response)
+
+
 @router.get("")
 def markdowns_summary(
+    response: Response,
     days: int = Query(LOOKBACK_DEFAULT, ge=1, le=365),
     category: str | None = None,
     source_id: int | None = None,
@@ -403,6 +384,12 @@ def markdowns_summary(
     price_drops: average price lower across matched variants. Not necessarily a promo.
     day_one_sale: products that already had a compare_at discount on first collection.
     """
+    if days == LOOKBACK_DEFAULT and not category and source_id is None:
+        return default_report(db, tenant_id, response)
+    return _report(days, category, source_id, tenant_id, db)
+
+
+def _report(days, category, source_id, tenant_id, db):
     watched = _watched(tenant_id)
     tracking = _tracking(db, watched)
     listing = Listing(db, watched, days)

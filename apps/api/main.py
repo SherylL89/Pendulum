@@ -1,5 +1,7 @@
 import base64
+import logging
 import os
+from time import perf_counter
 from datetime import date, timedelta
 from typing import Literal
 
@@ -34,6 +36,7 @@ import fashion_matching
 import markdown_intelligence
 import pdf_export
 import reports
+import report_cache
 import scraper
 import shopify_oauth
 import signals
@@ -77,10 +80,29 @@ app.include_router(billing.router)
 app.include_router(reports.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
+
+
+@app.middleware("http")
+async def report_timing(request, call_next):
+    path = request.url.path
+    if path not in {"/assortment", "/assortment/summary", "/markdowns", "/markdowns/summary",
+                    "/markdowns/products", "/attribute-markdowns", "/attribute-markdowns/products"}:
+        return await call_next(request)
+    start = perf_counter()
+    response = await call_next(request)
+    elapsed = (perf_counter() - start) * 1000
+    response.headers["Server-Timing"] = f"app;dur={elapsed:.1f}"
+    response.headers["Cache-Control"] = "private, no-store"
+    logging.getLogger("uvicorn.error").info(
+        "report_request path=%s status=%s ms=%.1f cache=%s", path, response.status_code,
+        elapsed, response.headers.get("X-Report-Cache", "bypass"))
+    return response
+
+
 app.add_middleware(
     CORSMiddleware, allow_origins=auth.allowed_origins(), allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
+    allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization", "Server-Timing", "X-Report-Cache"],
 )
 
 
@@ -441,7 +463,10 @@ def trend_pdf(tid: int, db: Session = Depends(get_db)):
 @app.post("/admin/snapshot")
 def admin_snapshot():
     """Manually trigger an ingestion run (also scheduled by external cron)."""
-    return scraper.snapshot()
+    result = scraper.snapshot()
+    if result["items"]:
+        report_cache.warm()
+    return result
 
 
 @app.post("/admin/backfill-embeddings")
