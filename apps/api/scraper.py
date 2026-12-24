@@ -23,15 +23,17 @@ from threading import Lock
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from curl_cffi import CurlOpt
+from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 from curl_cffi.requests import Response, Session
 from curl_cffi.requests.exceptions import ConnectionError, RequestException
 from protego import Protego
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
+import collection_policy as policy
 import derived
 from db import SessionLocal
 from models import ProductV2, RawFeedArchive, Source, SourceRun, Variant, VariantSnapshot
@@ -102,35 +104,45 @@ def _resolve_entry(host, port, ip):
 
 
 class _PublicSession(Session):
-    """Validate and pin every hop, including redirects from customer-supplied URLs."""
+    """Pin a public origin. Redirects require another policy and robots check."""
 
     def get(self, url, *, params=None):
-        for _ in range(21):  # initial request plus at most 20 redirects
-            parts = urlsplit(url)
-            host = parts.hostname
-            if (parts.scheme not in ("http", "https") or parts.port not in (None, 80, 443)
-                    or not host or not re.fullmatch(r"[a-z0-9.-]+", host) or parts.username is not None):
-                raise ForbiddenAddress("invalid store address")
-            port = parts.port or (443 if parts.scheme == "https" else 80)
-            try:
-                found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            except OSError as e:
-                raise ConnectionError(f"cannot resolve {host}: {e}") from e
-            addresses = [ipaddress.ip_address(info[4][0]) for info in found]
-            if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
-                raise ForbiddenAddress(f"{host} is not a public address")
-            ip = min(addresses, key=lambda a: (a.version, a))
-            self.curl_options[CurlOpt.RESOLVE] = [_resolve_entry(host, port, str(ip))]
+        parts = urlsplit(url)
+        host = parts.hostname
+        if (parts.scheme not in ("http", "https") or parts.port not in (None, 80, 443)
+                or not host or not re.fullmatch(r"[a-z0-9.-]+", host) or parts.username is not None):
+            raise ForbiddenAddress("invalid store address")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        try:
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as e:
+            raise ConnectionError(f"cannot resolve {host}: {e}") from e
+        addresses = [ipaddress.ip_address(info[4][0]) for info in found]
+        if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
+            raise ForbiddenAddress(f"{host} is not a public address")
+        ip = min(addresses, key=lambda a: (a.version, a))
+        self.curl_options[CurlOpt.RESOLVE] = [_resolve_entry(host, port, str(ip))]
+        limit = getattr(self, "max_body_bytes", None)
+        if limit:
+            data = bytearray()
+
+            def receive(chunk):
+                if len(data) + len(chunk) > limit:
+                    return CURL_WRITEFUNC_ERROR
+                data.extend(chunk)
+                return len(chunk)
+
+            response = super().get(url, params=params, content_callback=receive, accept_encoding="identity")
+            response.content = bytes(data)
+        else:
             response = super().get(url, params=params)
-            if not response.is_redirect:
-                return response
-            url = urljoin(response.url, response.headers["location"])
-            params = None
-        raise ValueError("too many redirects")
+        if not response.is_redirect:
+            return response
+        raise ForbiddenAddress("Redirect requires separate source and robots review")
 
 
 def _new_client() -> _PublicSession:
-    return _PublicSession(impersonate="chrome", timeout=30, allow_redirects=False,
+    return _PublicSession(impersonate=None if "PENDULUM_COLLECTION_GRANTS" in os.environ else "chrome", timeout=30, allow_redirects=False,
                           headers={"User-Agent": USER_AGENT}, trust_env=False,
                           curl_options={CurlOpt.PROXY: "", CurlOpt.FRESH_CONNECT: 1,
                                         CurlOpt.FORBID_REUSE: 1})
@@ -139,13 +151,14 @@ def _new_client() -> _PublicSession:
 class _PoliteHttp:
     """Spaces out requests, retries transient errors, and obeys robots.txt."""
 
-    def __init__(self, client: _PublicSession):
+    def __init__(self, client: _PublicSession, attempts=MAX_ATTEMPTS):
+        self.attempts = attempts
         self.client = client
         self.robots = Protego.parse("")
         self.requested = False
 
     def get(self, url: str, params: dict | None = None) -> Response:
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        for attempt in range(1, self.attempts + 1):
             if self.requested:
                 time.sleep(max(random.uniform(*PAGE_DELAY), self.robots.crawl_delay(USER_AGENT) or 0))
             self.requested = True
@@ -153,23 +166,23 @@ class _PoliteHttp:
             try:
                 resp = self.client.get(url, params=params)
             except RequestException:
-                if attempt == MAX_ATTEMPTS:
+                if attempt == self.attempts:
                     raise
             else:
                 retry_after = resp.headers.get("retry-after", "")
                 if retry_after.isdigit():
                     wait = int(retry_after)
-                if (resp.status_code not in RETRY_STATUSES or attempt == MAX_ATTEMPTS
+                if (resp.status_code not in RETRY_STATUSES or attempt == self.attempts
                         or wait > MAX_RETRY_WAIT):
                     return resp
             time.sleep(wait)
         raise AssertionError("unreachable")
 
     def load_robots(self, root: str) -> None:
-        """RFC 9309: a missing robots.txt (4xx) allows everything; an unreachable one, nothing."""
+        """Only a missing policy (404/410) is treated as empty."""
         resp = self.get(f"{root}/robots.txt")
-        if resp.status_code == 429 or resp.status_code >= 500:
-            resp.raise_for_status()
+        if resp.status_code not in (200, 404, 410):
+            raise PermissionError(f"robots.txt unavailable ({resp.status_code})")
         self.robots = Protego.parse(resp.text if 200 <= resp.status_code < 300 else "")
 
     def allowed(self, url: str) -> bool:
@@ -183,6 +196,8 @@ def _detect_currency(http: _PoliteHttp, root: str) -> str | None:
         return None
     try:
         resp = http.get(url)
+        if resp.status_code in (401, 403, 429):
+            raise PermissionError(f"Metadata access denied ({resp.status_code})")
         resp.raise_for_status()
         code = resp.json()["currency"]
         return code if re.fullmatch(r"[A-Z]{3}", code) else None
@@ -194,6 +209,8 @@ def _fetch_pages(http: _PoliteHttp, feed_url: str, feed: Feed) -> None:
     """Fill `feed` page by page, so whatever was fetched before an error survives it."""
     seen: set = set()
     for page in range(1, MAX_PAGES + 1):
+        if not http.allowed(f"{feed_url}?limit={PAGE_SIZE}&page={page}"):
+            raise PermissionError("robots.txt disallows the product feed")
         resp = http.get(feed_url, params={"limit": PAGE_SIZE, "page": page})
         resp.raise_for_status()  # block pages (403/429) must not be parsed as listings
         try:
@@ -227,6 +244,8 @@ def _fetch_pages(http: _PoliteHttp, feed_url: str, feed: Feed) -> None:
 
 def fetch_feed(source_url: str, want_currency: bool) -> Feed:
     """Never raises: a failure is described in `error`, next to any pages already fetched."""
+    if policy.decision(source_url) == "hold":
+        return Feed(error=policy.PENDING)
     feed = Feed()
     parts = urlsplit(source_url)
     root, feed_url = f"https://{parts.netloc}", f"{source_url}/products.json"
@@ -545,6 +564,9 @@ def _collection_slot(source_id):
 
 
 def _collect(cfg: dict) -> dict:
+    if policy.decision(canonical_url(cfg["url"])) == "hold":
+        return {"status": "skipped", "complete": False, "items": 0, "pages": 0,
+                "error": policy.PENDING, "kept_earlier_run": True}
     started_at = _now()
     source_id, platform, status, currency = _ensure_source(cfg)
     if status != "active":

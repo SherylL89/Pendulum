@@ -245,9 +245,9 @@ def test_connects_to_the_address_it_checked(monkeypatch):
     monkeypatch.setattr(Session, "get", respond)
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("8.8.8.8", 0))])
     with scraper._new_client() as client:
-        assert str(client.get("https://store.example").url) == "https://store.example/next"
-    assert seen == [("https://store.example" + path, ["store.example:443:8.8.8.8"])
-                    for path in ("", "/next")]
+        with pytest.raises(scraper.ForbiddenAddress, match="Redirect"):
+            client.get("https://store.example")
+    assert seen == [("https://store.example", ["store.example:443:8.8.8.8"])]
 
 
 def test_redirect_to_private_address_is_blocked(monkeypatch):

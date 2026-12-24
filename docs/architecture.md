@@ -302,3 +302,7 @@ Reads check active watched sources, successful run identifiers, completion times
 For diagnostics compare the browser measures `pendulum:assortment:first-totals` and `pendulum:markdowns:first-totals` (mount to summary state update) with API `Server-Timing`, `X-Report-Cache` and the `report_request` and `report_cache` logs. Measure cold and warm loads separately. A hit still authenticates and checks the source panel. The API marks responses private and disables browser caching.
 
 The collector retains one successful snapshot per store per UTC date. A complete rerun replaces only the same date. A worse retry preserves the existing complete run. The Assortment view reads up to 90 days of sightings and 28 additional days for baseline checks.
+
+### Build 12 · Source permissions
+
+See [collection permissions](collection-rights.md) for the discovery and refresh checks, staged rollout and isolated structured-data pilot. Existing shared catalog history remains separate from collection eligibility.

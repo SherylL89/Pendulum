@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import collection_policy as policy
 import billing
 import derived
 import enrich
@@ -75,8 +76,12 @@ def start(tasks: BackgroundTasks, tenant_id: int = Depends(current_tenant), db: 
         return previous
     if time() - previous.get("updated", 0) < 60:
         raise HTTPException(429, "Please wait a minute between refreshes.")
-    ids = list(db.scalars(select(Source.id).where(Source.id.in_(signals._watched(tenant_id)),
-                          Source.status == "active", Source.platform == "shopify").order_by(Source.id)))
+    sources = db.execute(select(Source.id, Source.canonical_url).where(
+        Source.id.in_(signals._watched(tenant_id)), Source.status == "active",
+        Source.platform == "shopify").order_by(Source.id)).all()
+    ids = [sid for sid, url in sources if policy.decision(url) != "hold"]
+    if sources and not ids:
+        raise HTTPException(422, "Collection paused pending permission for these stores.")
     if not ids:
         raise HTTPException(422, "Add an active Shopify store to your watchlist first.")
     if any(_source_retry_state(tenant, sid)["status"] == "running" for sid in ids):
@@ -195,6 +200,8 @@ def start_source_retry(source_id: int, tasks: BackgroundTasks,
     if not source:
         raise HTTPException(422, "This store cannot be retried (not active or not Shopify).")
 
+    if policy.decision(source.canonical_url) == "hold":
+        raise HTTPException(403, "Collection paused pending permission. Retrying cannot resolve this.")
     retry_job: dict = {
         "id": uuid4().hex, "source_id": source_id,
         "status": "running",

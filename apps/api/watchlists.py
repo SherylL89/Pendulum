@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 import billing
 import discovery
+import collection_policy as policy
 import scraper
 import signals
 from auth import current_tenant
@@ -19,6 +20,7 @@ from models import Preference, Source, SourceRun, Watchlist, WatchlistSource
 router = APIRouter()
 UNREACHABLE = "We couldn’t reach this store. Check the URL or try again later."
 REFUSALS = {  # discovery.validate_url reasons, for customers
+    policy.PENDING: "Collection paused pending permission. An authorized feed is required.",
     "not supported": "We couldn’t find a Shopify product feed here. We only support Shopify stores. "
                      "If this is one, enter the address its home page opens at.",
     "robots.txt disallows the product feed": "This store doesn’t allow automated tracking.",
@@ -59,6 +61,7 @@ def _health(db: Session, source_ids) -> dict[int, dict]:
                 "error_kind": _classify_error(error_msg),
             }
         out[source.id] = {
+            "collection_policy": policy.decision(source.canonical_url),
             "id": source.id, "url": source.canonical_url, "platform": source.platform, "status": source.status,
             "last_success": last_success,
             "overdue": source.status == "active" and is_overdue(last_success, source.created_at),

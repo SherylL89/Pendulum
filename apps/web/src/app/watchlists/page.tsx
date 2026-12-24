@@ -19,6 +19,7 @@ type LastRun = {
 };
 
 type Source = {
+  collection_policy?: "hold" | "legacy" | "approved";
   id: number; url: string; status: string; last_success: string | null; overdue: boolean;
   consecutive_failures: number; blocked_since: string | null;
   last_run: LastRun | null;
@@ -169,7 +170,7 @@ function WatchlistCard({ list, canEdit, onChange, onReload }: {
             </div>
             {canEdit && (
               <div className="flex flex-wrap items-start justify-between gap-2 sm:max-w-[40%] sm:justify-end">
-                {list.active && s.status === "active" && (
+                {list.active && s.status === "active" && s.collection_policy !== "hold" && (
                   <StoreRetry sourceId={s.id} onFinish={onReload} eligible={s.overdue || s.last_run?.status !== "success"} />
                 )}
                 <button onClick={() => remove(s)} disabled={removing === s.id} aria-label={`Remove ${storeName(s.url)}`}
@@ -199,7 +200,7 @@ function WatchlistCard({ list, canEdit, onChange, onReload }: {
 }
 
 const ERROR_KIND_LABELS: Record<NonNullable<ErrorKind>, string> = {
-  access_denied: "Access denied — the store blocks automated tracking.",
+  access_denied: "Access denied. Repeated retries are unlikely to help.",
   partial_catalog: "The catalog exceeds the page limit. Check coverage before using these totals.",
   transient: "Network or server error. Retry may succeed.",
   empty_feed: "No products found. Check the store URL and feed before retrying.",
@@ -208,7 +209,8 @@ const ERROR_KIND_LABELS: Record<NonNullable<ErrorKind>, string> = {
 
 function Health({ source: s }: { source: Source }) {
   const [label, tone] =
-    s.status !== "active" ? ["No longer collected", "bg-ink/40"]
+    s.collection_policy === "hold" ? ["Permission pending", "bg-amber-500"]
+    : s.status !== "active" ? ["No longer collected", "bg-ink/40"]
     : s.overdue ? ["Overdue", "bg-red-500"]
     : s.last_run?.status === "failed" ? ["Last collection failed", "bg-red-500"]
     : s.last_run?.status === "partial" ? ["Incomplete", "bg-amber-500"]
@@ -232,6 +234,7 @@ function Health({ source: s }: { source: Source }) {
           <span className="text-red-700">Auto-retry stopped since {new Date(s.blocked_since).toLocaleDateString()}</span>
         )}
       </p>
+      {s.collection_policy === "hold" && <p className="text-ink/75">Refresh skips this store until access is approved. You can keep it on your watchlist.</p>}
       {run && (
         <p className="text-ink/75">
           <span>
@@ -320,6 +323,9 @@ function StoreRetry({ sourceId, onFinish, eligible }: { sourceId: number; eligib
             : job.status === "partial"
             ? `Partial retry · ${(job.products ?? 0).toLocaleString()} products`
             : job.status === "interrupted" ? "Retry interrupted" : "Retry failed"}
+          {job.error_kind && (job.status === "failed" || job.status === "partial") && (
+            <span className="block">{ERROR_KIND_LABELS[job.error_kind]}</span>
+          )}
         </span>
       )}
       {error && <span className="text-red-700 block">{error}</span>}

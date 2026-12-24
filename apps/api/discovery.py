@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from db import SessionLocal, get_db
 from models import DiscoveryCandidate, ProductV2, Source
+import collection_policy as policy
 from scraper import PAGE_SIZE, USER_AGENT, _resolve_entry
 from source_tracking import discover_vendors
 
@@ -77,9 +78,12 @@ async def _get(client, host, path):
 
 
 async def _probe(host, scope, deadline):
+    permission = policy.decision("https://" + host + scope)
+    if permission == "hold":
+        return UNSUPPORTED | {"reason": policy.PENDING}
     ip = await _public_ip(host)
     root = "https://" + host
-    async with AsyncSession(impersonate="chrome", timeout=TIMEOUT, trust_env=False,
+    async with AsyncSession(impersonate="chrome" if permission == "legacy" else None, timeout=TIMEOUT, trust_env=False,
                             allow_redirects=False, headers={"User-Agent": USER_AGENT},
                             curl_options={CurlOpt.PROXY: "", CurlOpt.RESOLVE: [
                                 _resolve_entry(host, 443, ip)]}) as client:
