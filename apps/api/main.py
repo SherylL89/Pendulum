@@ -1,6 +1,6 @@
 import base64
 import os
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
 import jwt
@@ -17,6 +17,7 @@ import analytics
 import auth
 import billing
 import calibration
+import benchmark
 import catalog
 import onboarding
 import discovery
@@ -55,6 +56,7 @@ app.include_router(auth.router)
 app.include_router(shopify_oauth.router)
 app.include_router(calibration.router)
 app.include_router(signals.router)
+app.include_router(benchmark.router)
 app.include_router(onboarding.router)
 app.include_router(team.router)
 app.include_router(watchlists.router)
@@ -297,27 +299,44 @@ def rename_collection(cid: int, body: RenameIn, db: Session = Depends(get_db)):
 
 # ---------- newsletters ----------
 
+def _newsletter(n: Newsletter):
+    return {"id": n.id, "brand": n.brand, "subject": n.subject, "kind": n.kind,
+            "received_at": n.received_at.isoformat(), "read": bool(n.read)}
+
+
 @app.get("/newsletters")
-def newsletters(brand: str | None = None, kind: str | None = None, db: Session = Depends(get_db)):
-    q = select(Newsletter).order_by(Newsletter.received_at.desc())
+def newsletters(brand: str | None = None, kind: str | None = None, search: str = "",
+                start: date | None = None, end: date | None = None,
+                offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    q = select(Newsletter).order_by(Newsletter.received_at.desc(), Newsletter.id.desc())
     if brand:
         q = q.where(Newsletter.brand == brand)
     if kind:
         q = q.where(Newsletter.kind == kind)
-    rows = db.scalars(q.limit(60)).all()
-    brands = [b for (b,) in db.execute(select(Newsletter.brand).distinct()).all()]
-    return {
-        "brands": brands,
-        "items": [
-            {"id": n.id, "brand": n.brand, "subject": n.subject, "kind": n.kind,
-             "received_at": n.received_at.isoformat(), "read": bool(n.read)} for n in rows
-        ],
-    }
+    if search.strip():
+        q = q.where(or_(Newsletter.subject.icontains(search.strip(), autoescape=True),
+                        Newsletter.body.icontains(search.strip(), autoescape=True)))
+    if start:
+        q = q.where(Newsletter.received_at >= start)
+    if end and end < date.max:
+        q = q.where(Newsletter.received_at < end + timedelta(days=1))
+    rows = db.scalars(q.offset(offset).limit(61)).all()
+    brands = db.scalars(select(Newsletter.brand).distinct().order_by(Newsletter.brand)).all()
+    return {"brands": brands, "kinds": newsletter_ingest.KINDS, "has_more": len(rows) > 60,
+            "items": [_newsletter(n) for n in rows[:60]]}
 
 
 @app.get("/newsletters/unread-count")
 def unread_count(db: Session = Depends(get_db)):
     return {"count": db.scalar(select(func.count(Newsletter.id)).where(Newsletter.read == 0)) or 0}
+
+
+@app.get("/newsletters/{nid}")
+def newsletter_detail(nid: int, db: Session = Depends(get_db)):
+    n = db.get(Newsletter, nid)
+    if not n:
+        raise HTTPException(404)
+    return {**_newsletter(n), "body": n.body}
 
 
 @app.post("/newsletters/{nid}/read")

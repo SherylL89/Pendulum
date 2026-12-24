@@ -13,8 +13,9 @@ const NAV = [
   { href: "/watchlists", label: "Watchlists" },
   { href: "/reports", label: "Reports" },
   { href: "/performance", label: "Performance" },
+  { href: "/benchmark", label: "Benchmark" },
   { href: "/collections", label: "Collection" },
-  { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },
+  { href: "/newsletters", label: "Newsletters", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
   { href: "/calibration", label: "Calibration" },
   { href: "/settings/store", label: "Shopify store" },
@@ -38,9 +39,12 @@ export default function Sidebar() {
   }, [path]);
   const [unread, setUnread] = useState(0);
   useEffect(() => {
-    api<{ count: number }>("/newsletters/unread-count")
+    const refresh = () => api<{ count: number }>("/newsletters/unread-count")
       .then((d) => setUnread(d.count))
       .catch(() => setUnread(0));
+    refresh();
+    window.addEventListener("newsletter-read", refresh);
+    return () => window.removeEventListener("newsletter-read", refresh);
   }, [path]);
   if (path === "/onboarding") return null;
   return (

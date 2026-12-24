@@ -16,3 +16,4 @@ passlib>=1.7.4
 email-validator>=2
 stripe>=17.2,<18  # each major version pins a Stripe API version
 cryptography>=42
+rapidfuzz>=3,<4

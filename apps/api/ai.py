@@ -21,7 +21,7 @@ def _client():
 
 
 def _ask_json(prompt: str | list, system: str = "Reply with valid JSON only.",
-              max_tokens: int = 1500, purpose: str = "other") -> dict | None:
+              max_tokens: int = 1500, purpose: str = "other", *, model: str = MODEL) -> dict | None:
     """None when there is no key, the daily spend cap is reached, the call fails, or the
     reply is truncated or not JSON."""
     client = _client()
@@ -29,12 +29,12 @@ def _ask_json(prompt: str | list, system: str = "Reply with valid JSON only.",
         return None
     try:
         msg = client.messages.create(
-            model=MODEL,
+            model=model,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": prompt}],
         )
-        llm_usage.record(purpose, MODEL, msg.usage)
+        llm_usage.record(purpose, model, msg.usage)
         if msg.stop_reason != "end_turn":  # e.g. max_tokens: the reply is incomplete
             print(f"WARNING: claude reply is incomplete: stop_reason={msg.stop_reason}")
             return None
