@@ -1,8 +1,11 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-import httpx
+from curl_cffi import CurlOpt
+from curl_cffi.requests import AsyncSession
 import pytest
+
+from test_scraper import response_for
 
 
 @pytest.fixture
@@ -11,20 +14,23 @@ def store(monkeypatch):
 
     requests = []
     routes = {
-        "/robots.txt": httpx.Response(404),
-        "/products.json?limit=1": httpx.Response(200, json={"products": [{"id": 1}]}),
-        "/meta.json": httpx.Response(200, json={"name": "Shop", "products_count": 12, "currency": "GBP"}),
+        "/robots.txt": response_for(404),
+        "/products.json?limit=1": response_for(200, payload={"products": [{"id": 1}]}),
+        "/meta.json": response_for(200, payload={"name": "Shop", "products_count": 12, "currency": "GBP"}),
     }
 
-    def respond(request):
-        assert request.url.host == "1.1.1.1"
-        assert request.headers["host"] == request.extensions["sni_hostname"] == "shop.test"
-        requests.append(request.url.raw_path.decode())
-        return routes[requests[-1]]
+    async def respond(client, url, *, content_callback, accept_encoding):
+        assert client.curl_options[CurlOpt.RESOLVE] == ["shop.test:443:1.1.1.1"]
+        assert client.impersonate == "chrome" and not client.allow_redirects
+        assert client.headers["user-agent"] == discovery.USER_AGENT
+        assert url.startswith("https://shop.test/")
+        requests.append(url.removeprefix("https://shop.test"))
+        response = routes[requests[-1]]
+        content_callback(response.content)
+        return response
 
-    client = httpx.AsyncClient
     monkeypatch.setattr(discovery, "_public_ip", AsyncMock(return_value="1.1.1.1"))
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(AsyncSession, "get", respond)
     return routes, requests
 
 
@@ -42,10 +48,10 @@ def test_shopify_metadata(store):
 
 def test_robots(store):
     routes, requests = store
-    routes["/robots.txt"] = httpx.Response(200, text="User-agent: *\nDisallow: /products")
+    routes["/robots.txt"] = response_for(200, text="User-agent: *\nDisallow: /products")
     assert not validate()["trackable"]
     assert requests == ["/robots.txt"]
-    routes["/robots.txt"] = httpx.Response(200, text="User-agent: *\nDisallow: /meta")
+    routes["/robots.txt"] = response_for(200, text="User-agent: *\nDisallow: /meta")
     assert validate()["currency"] is None
     assert "/meta.json" not in requests
 
@@ -53,8 +59,8 @@ def test_robots(store):
 def test_html_redirect_and_timeout(store, monkeypatch):
     import discovery
     routes, requests = store
-    for response in (httpx.Response(200, text="<html>"),
-                     httpx.Response(302, headers={"location": "https://127.0.0.1/"})):
+    for response in (response_for(200, text="<html>"),
+                     response_for(302, headers={"location": "https://127.0.0.1/"})):
         routes["/products.json?limit=1"] = response
         assert validate() == discovery.UNSUPPORTED
     monkeypatch.setattr(discovery, "TIMEOUT", 0)

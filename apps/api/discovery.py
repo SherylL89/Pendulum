@@ -7,7 +7,10 @@ import socket
 import unicodedata
 from urllib.parse import urlsplit
 
-import httpx
+from curl_cffi import CurlOpt
+from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
 from fastapi import APIRouter, Depends, HTTPException
 from protego import Protego
 from pydantic import BaseModel, Field
@@ -16,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from db import SessionLocal, get_db
 from models import DiscoveryCandidate, ProductV2, Source
-from scraper import PAGE_SIZE, USER_AGENT
+from scraper import PAGE_SIZE, USER_AGENT, _resolve_entry
 from source_tracking import discover_vendors
 
 router = APIRouter()
@@ -59,25 +62,28 @@ async def _public_ip(host):
     return str(min(addresses, key=lambda ip: ip.version))
 
 
-async def _get(client, host, ip, path):
-    # Pin the approved address through connection establishment, preserving TLS and Host.
-    url = httpx.URL("https://" + host + path).copy_with(host=ip)
-    async with client.stream("GET", url, headers={"Host": host},
-                             extensions={"sni_hostname": host}) as response:
-        data = bytearray()
-        async for chunk in response.aiter_bytes():
-            data.extend(chunk)
-            if len(data) > 2_000_000:
-                raise ValueError
-        return response.status_code, data, response.headers.get("location")
+async def _get(client, host, path):
+    data = bytearray()
+
+    def receive(chunk):
+        if len(data) + len(chunk) > 2_000_000:
+            return CURL_WRITEFUNC_ERROR
+        data.extend(chunk)
+        return len(chunk)
+
+    response = await client.get("https://" + host + path, content_callback=receive,
+                                accept_encoding="identity")
+    return response.status_code, data, response.headers.get("location")
 
 
 async def _probe(host, scope, deadline):
     ip = await _public_ip(host)
     root = "https://" + host
-    async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False,
-                                 headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}) as client:
-        status, raw, location = await _get(client, host, ip, "/robots.txt")
+    async with AsyncSession(impersonate="chrome", timeout=TIMEOUT, trust_env=False,
+                            allow_redirects=False, headers={"User-Agent": USER_AGENT},
+                            curl_options={CurlOpt.PROXY: "", CurlOpt.RESOLVE: [
+                                _resolve_entry(host, 443, ip)]}) as client:
+        status, raw, location = await _get(client, host, "/robots.txt")
         if status in (301, 302, 307, 308) and location:
             return _redirect(host, location, "/robots.txt")
         if status not in (200, 404, 410):
@@ -90,7 +96,7 @@ async def _probe(host, scope, deadline):
                 or 0 < TIMEOUT <= delay):
             return UNSUPPORTED | {"reason": "robots.txt disallows the product feed"}
         await asyncio.sleep(delay)
-        status, raw, location = await _get(client, host, ip, path)
+        status, raw, location = await _get(client, host, path)
         if status in (301, 302, 307, 308) and location:
             return _redirect(host, location, path)
         if status == 429 or status >= 500:
@@ -113,7 +119,7 @@ async def _probe(host, scope, deadline):
                 # Slow optional metadata must not invalidate an already confirmed feed.
                 async with asyncio.timeout_at(deadline - 0.05):
                     await asyncio.sleep(delay)
-                    status, raw, _ = await _get(client, host, ip, "/meta.json")
+                    status, raw, _ = await _get(client, host, "/meta.json")
                 meta = json.loads(raw) if status == 200 else None
                 if isinstance(meta, dict):
                     name = meta.get("name") or meta.get("shop_name")
@@ -125,7 +131,7 @@ async def _probe(host, scope, deadline):
                         result["product_count"] = int(count)
                     if isinstance(code, str) and re.fullmatch("[A-Za-z]{3}", code):
                         result["currency"] = code.upper()
-            except (TimeoutError, ValueError, httpx.HTTPError, RecursionError):
+            except (TimeoutError, ValueError, RequestException, RecursionError):
                 pass
         return result
 
@@ -149,7 +155,7 @@ async def validate_url(url: str) -> dict:
         return UNSUPPORTED | {"reason": "timeout"}
     except socket.gaierror as exc:
         return UNSUPPORTED if exc.errno == socket.EAI_NONAME else UNSUPPORTED | {"reason": "DNS unavailable"}
-    except (httpx.HTTPError, OSError):
+    except (RequestException, OSError):
         return UNSUPPORTED | {"reason": "connection failed"}
     except (ValueError, RecursionError):
         return UNSUPPORTED

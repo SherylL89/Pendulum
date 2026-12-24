@@ -12,12 +12,15 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 API = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(API))
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{tempfile.mkdtemp()}/test.db"
 
-import httpx
+from curl_cffi.requests import Headers, Response, Session
+from curl_cffi.requests.exceptions import ConnectionError
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -60,8 +63,17 @@ def product(pid, **over):
         ], **over}
 
 
+def response_for(status, *, text="", payload=None, headers=None):
+    response = Response()
+    response.status_code = status
+    response.ok = status < 400
+    response.headers = Headers(headers or {})
+    response.content = (json.dumps(payload) if payload is not None else text).encode()
+    return response
+
+
 class Store:
-    """Mock Shopify. `pages[n]` is a product list, an httpx.Response, or an Exception."""
+    """Mock Shopify. `pages[n]` is a product list, a Response, or an Exception."""
 
     def __init__(self, *pages, robots="", meta={"currency": "GBP"}):
         self.pages, self.robots, self.meta, self.requests = list(pages), robots, meta, []
@@ -70,14 +82,14 @@ class Store:
         self.requests.append(request)
         path = request.url.path
         if path == "/robots.txt":
-            return self.robots if isinstance(self.robots, httpx.Response) else httpx.Response(200, text=self.robots)
+            return self.robots if isinstance(self.robots, Response) else response_for(200, text=self.robots)
         if path == "/meta.json":
-            return httpx.Response(200, json=self.meta)
-        n = int(request.url.params.get("page", 1))
+            return response_for(200, payload=self.meta)
+        n = int(request.params.get("page", 1))
         page = self.pages[n - 1] if n <= len(self.pages) else []
         if isinstance(page, Exception):
             raise page
-        return page if isinstance(page, httpx.Response) else httpx.Response(200, json={"products": page})
+        return page if isinstance(page, Response) else response_for(200, payload={"products": page})
 
 
 @pytest.fixture
@@ -87,9 +99,12 @@ def run(monkeypatch):
 
     def _run(stores, at=DAY1, **cfg):
         stores = stores if isinstance(stores, dict) else {"shop.test": stores}
-        transport = httpx.MockTransport(lambda r: stores[r.url.host](r))
-        monkeypatch.setattr(scraper, "_new_client", lambda: httpx.Client(
-            transport=transport, headers={"User-Agent": scraper.USER_AGENT}))
+        def respond(client, url, *, params):
+            request = SimpleNamespace(url=urlsplit(url), params=params or {}, headers=client.headers)
+            return stores[request.url.hostname](request)
+
+        monkeypatch.setattr(scraper.socket, "getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", ("8.8.8.8", 0))])
+        monkeypatch.setattr(Session, "get", respond)
         monkeypatch.setattr(scraper, "_now", lambda: at)
         monkeypatch.setattr(scraper, "SOURCES", [
             {"url": f"https://{host}/products.json", **cfg} for host in stores])
@@ -157,8 +172,8 @@ def test_same_title_and_vendor_stay_separate_products(run):
 
 @pytest.mark.parametrize("pages, message", [
     ([[]], "no products"),
-    ([httpx.Response(403)], "403"),
-    ([httpx.Response(200, text="<html>password</html>")], "not a Shopify product feed"),
+    ([response_for(403)], "403"),
+    ([response_for(200, text="<html>password</html>")], "not a Shopify product feed"),
     ([[{"id": 1, "title": "No variants"}]], "skipped 1 products"),
 ])
 def test_nothing_collected_is_failed(run, pages, message):
@@ -174,8 +189,8 @@ def snapshot_state():
 
 
 @pytest.mark.parametrize("retry", [
-    [[product(9), product(1, variants=[{"id": 11, "available": False, "price": "1"}])], httpx.Response(403)],
-    [httpx.Response(403)],
+    [[product(9), product(1, variants=[{"id": 11, "available": False, "price": "1"}])], response_for(403)],
+    [response_for(403)],
 ])
 def test_worse_retry_changes_nothing(run, retry):
     run(Store([product(1)]))
@@ -188,14 +203,14 @@ def test_worse_retry_changes_nothing(run, retry):
 
 
 def test_failed_retry_keeps_partial_run(run):
-    run(Store([product(1)], httpx.Response(403)))
-    run(Store(httpx.Response(403)))
+    run(Store([product(1)], response_for(403)))
+    run(Store(response_for(403)))
     r, = rows(SourceRun)
     assert (r.status, r.complete, r.items_upserted) == ("partial", False, 1)
 
 
 def test_complete_retry_replaces_partial_run(run):
-    run(Store([product(1), product(2)], httpx.Response(403)))
+    run(Store([product(1), product(2)], response_for(403)))
     run(Store([product(2)]))
     r, = rows(SourceRun)
     assert (r.status, r.complete, r.error_message) == ("success", True, None)
@@ -220,7 +235,7 @@ def test_overlapping_and_repeated_pages(run):
 
 def test_transient_errors_are_retried(run):
     store = Store([product(1)])
-    flaky = [httpx.Response(429, headers={"retry-after": "7"}), httpx.ConnectError("boom")]
+    flaky = [response_for(429, headers={"retry-after": "7"}), ConnectionError("boom")]
 
     def handler(request):
         if request.url.path == "/products.json" and flaky:
@@ -242,7 +257,7 @@ def test_sources_are_isolated(run, monkeypatch):
             raise RuntimeError("db exploded")
     monkeypatch.setattr(scraper, "_write_items", write)
     out = run({"a.test": Store([product(1)]), "b.test": Store([product(2)]),
-               "c.test": Store(httpx.ConnectError("down")), "d.test": Store([product(4)])})
+               "c.test": Store(ConnectionError("down")), "d.test": Store([product(4)])})
     assert [r.status for r in rows(SourceRun)] == ["success", "failed", "failed", "success"]
     assert "db exploded" in rows(SourceRun)[1].error_message and "down" in rows(SourceRun)[2].error_message
     assert [p.external_id for p in rows(ProductV2)] == ["1", "4"]  # b rolled back whole
@@ -251,7 +266,7 @@ def test_sources_are_isolated(run, monkeypatch):
 
 
 @pytest.mark.parametrize("robots, message", [
-    ("User-agent: *\nDisallow: /*.json", "robots.txt disallows"), (httpx.Response(503), "503")])
+    ("User-agent: *\nDisallow: /*.json", "robots.txt disallows"), (response_for(503), "503")])
 def test_robots_is_respected(run, robots, message):
     store = Store([product(1)], robots=robots)
     run(store)

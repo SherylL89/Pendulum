@@ -21,9 +21,11 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-import httpx
+from curl_cffi import CurlOpt
+from curl_cffi.requests import Response, Session
+from curl_cffi.requests.exceptions import ConnectionError, RequestException
 from protego import Protego
 from sqlalchemy import delete, select
 from sqlalchemy.dialects import postgresql, sqlite
@@ -91,46 +93,56 @@ class ForbiddenAddress(ValueError):
     pass
 
 
-class _PublicTransport(httpx.HTTPTransport):
-    """Customers choose the URLs, so never connect into our own network, redirects included.
+def _resolve_entry(host, port, ip):
+    # Keep the hostname in the URL for certificate verification, SNI and Host.
+    address = f"[{ip}]" if ":" in ip else ip
+    return f"{host}:{port}:{address}"
 
-    Connects to the address it checked, because a second DNS lookup could answer differently."""
 
-    def __init__(self):
-        # Pooling is per address, and two stores on one address must not share a TLS session.
-        super().__init__(limits=httpx.Limits(max_keepalive_connections=0))
+class _PublicSession(Session):
+    """Validate and pin every hop, including redirects from customer-supplied URLs."""
 
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
-        if request.url.port not in (None, 80, 443):
-            raise ForbiddenAddress(f"port {request.url.port} is not allowed")
-        try:
-            found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except OSError as e:
-            raise httpx.ConnectError(f"cannot resolve {host}: {e}", request=request) from e
-        addresses = sorted({ipaddress.ip_address(info[4][0]) for info in found}, key=lambda a: (a.version, a))
-        for address in addresses:
-            if not (getattr(address, "ipv4_mapped", None) or address).is_global:
+    def get(self, url, *, params=None):
+        for _ in range(21):  # initial request plus at most 20 redirects
+            parts = urlsplit(url)
+            host = parts.hostname
+            if (parts.scheme not in ("http", "https") or parts.port not in (None, 80, 443)
+                    or not host or not re.fullmatch(r"[a-z0-9.-]+", host) or parts.username is not None):
+                raise ForbiddenAddress("invalid store address")
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            try:
+                found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except OSError as e:
+                raise ConnectionError(f"cannot resolve {host}: {e}") from e
+            addresses = [ipaddress.ip_address(info[4][0]) for info in found]
+            if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
                 raise ForbiddenAddress(f"{host} is not a public address")
-        return super().handle_request(httpx.Request(
-            request.method, request.url.copy_with(host=str(addresses[0])), headers=request.headers,
-            stream=request.stream, extensions={**request.extensions, "sni_hostname": host}))
+            ip = min(addresses, key=lambda a: (a.version, a))
+            self.curl_options[CurlOpt.RESOLVE] = [_resolve_entry(host, port, str(ip))]
+            response = super().get(url, params=params)
+            if not response.is_redirect:
+                return response
+            url = urljoin(response.url, response.headers["location"])
+            params = None
+        raise ValueError("too many redirects")
 
 
-def _new_client() -> httpx.Client:
-    return httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT},
-                        transport=_PublicTransport())
+def _new_client() -> _PublicSession:
+    return _PublicSession(impersonate="chrome", timeout=30, allow_redirects=False,
+                          headers={"User-Agent": USER_AGENT}, trust_env=False,
+                          curl_options={CurlOpt.PROXY: "", CurlOpt.FRESH_CONNECT: 1,
+                                        CurlOpt.FORBID_REUSE: 1})
 
 
 class _PoliteHttp:
     """Spaces out requests, retries transient errors, and obeys robots.txt."""
 
-    def __init__(self, client: httpx.Client):
+    def __init__(self, client: _PublicSession):
         self.client = client
         self.robots = Protego.parse("")
         self.requested = False
 
-    def get(self, url: str, params: dict | None = None) -> httpx.Response:
+    def get(self, url: str, params: dict | None = None) -> Response:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if self.requested:
                 time.sleep(max(random.uniform(*PAGE_DELAY), self.robots.crawl_delay(USER_AGENT) or 0))
@@ -138,7 +150,7 @@ class _PoliteHttp:
             wait = 5 * 2 ** (attempt - 1)
             try:
                 resp = self.client.get(url, params=params)
-            except httpx.TransportError:
+            except RequestException:
                 if attempt == MAX_ATTEMPTS:
                     raise
             else:
@@ -156,7 +168,7 @@ class _PoliteHttp:
         resp = self.get(f"{root}/robots.txt")
         if resp.status_code == 429 or resp.status_code >= 500:
             resp.raise_for_status()
-        self.robots = Protego.parse(resp.text if resp.is_success else "")
+        self.robots = Protego.parse(resp.text if 200 <= resp.status_code < 300 else "")
 
     def allowed(self, url: str) -> bool:
         return self.robots.can_fetch(url, USER_AGENT)
@@ -168,9 +180,11 @@ def _detect_currency(http: _PoliteHttp, root: str) -> str | None:
     if not http.allowed(url):
         return None
     try:
-        code = http.get(url).raise_for_status().json()["currency"]
+        resp = http.get(url)
+        resp.raise_for_status()
+        code = resp.json()["currency"]
         return code if re.fullmatch(r"[A-Z]{3}", code) else None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except (RequestException, ValueError, KeyError, TypeError):
         return None
 
 
