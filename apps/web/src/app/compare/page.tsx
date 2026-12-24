@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { type ProductT } from "@/lib/api";
 import { formatDate } from "@/lib/signals";
-import { Price, PriceChange } from "@/components/Price";
+import { Advertised, Price, variantLabel, PriceChange } from "@/components/Price";
 import Swatch from "@/components/Swatch";
 
 function CompareInner() {
@@ -21,9 +21,12 @@ function CompareInner() {
     ["Store", (p) => p.source.replace("https://", "")],
     ["Brand", (p) => p.brand],
     ["Category", (p) => p.category],
+    ["Market", (p) => p.market ?? "Unknown"],
+    ["Observed", (p) => p.observed_on ? formatDate(p.observed_on) : "Unknown"],
+    ["Starting variant", (p) => p.price_offer ? variantLabel(p.price_offer) : "—"],
     ["Price", (p) => <Price product={p} />],
     ["Price change", (p) => <PriceChange product={p} />],
-    ["Markdown", (p) => (p.discount_pct > 0 ? `Up to ${Math.round(p.discount_pct)}% off` : "None")],
+    ["Advertised discount", (p) => p.exclusion ? "—" : <Advertised product={p} />],
     ["In stock", (p) => `${p.available} of ${p.variants} variants`],
     ["Material", (p) => p.material ?? "Unknown"],
     ["Color", (p) => p.color ?? "Unknown"],
@@ -43,6 +46,8 @@ function CompareInner() {
         <p className="text-ink/50">Select 2–6 products in a collection, then hit Compare.</p>
       ) : (
         <div className="card overflow-x-auto">
+          {products.some(p => p.exclusion || !p.market || p.market !== products[0].market || p.currency !== products[0].currency) &&
+            <p className="px-4 pt-4 text-sm">Prices are shown separately. Comparing offers requires eligible stock and a matching known market and currency.</p>}
           <table className="w-full text-sm">
             <thead>
               <tr>

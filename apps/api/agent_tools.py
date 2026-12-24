@@ -14,6 +14,7 @@ from sqlalchemy import Numeric, and_, case, cast, delete, func, or_, select, tex
 from sqlalchemy.orm import Session
 
 import embeddings
+from pricing import advertised, discount, eligible, offer_price
 from analytics import MIN_PRODUCTS, daily_agg
 from db import SessionLocal
 from derived import demand_signals
@@ -200,44 +201,58 @@ def _grouped(period: Period, group, by_currency: bool = False):
     """Every measure per group (or over everything when group is None), as a subquery."""
     runs = VariantSnapshot.run_id
     products = (
-        select(Variant.product_id, runs, func.min(VariantSnapshot.price).label("price"),
-               func.max(_flag(VariantSnapshot.compare_at_price > VariantSnapshot.price)).label("marked_down"),
+        select(Variant.product_id, runs, func.min(offer_price(VariantSnapshot)).label("price"),
+               func.max(_flag(advertised(VariantSnapshot))).label("marked_down"),
+               func.max(discount(VariantSnapshot)).label("discount"),
                (1 - func.max(_flag(VariantSnapshot.available))).label("sold_out"))
         .join(Variant, Variant.id == VariantSnapshot.variant_id)
+        .join(SourceRun, SourceRun.id == runs)
+        .join(Source, Source.id == SourceRun.source_id)
         .where(runs.in_(set(period.ends + period.starts))).group_by(Variant.product_id, runs).subquery())
     keys = [] if group is None else [func.coalesce(group, UNSPECIFIED).label("name")]
-    p = (select(*keys, Source.currency, products.c.price, products.c.marked_down, products.c.sold_out,
+    p = (select(*keys, Source.canonical_url, Source.currency, products.c.price, products.c.discount,
+                products.c.marked_down, products.c.sold_out,
                 _flag(products.c.run_id.in_(period.ends)).label("at_end"),
                 _flag(products.c.run_id.in_(period.comparable_ends)).label("after"),
                 _flag(products.c.run_id.in_(period.starts)).label("before"))
          .join(ProductV2, ProductV2.id == products.c.product_id)
          .join(Source, Source.id == ProductV2.source_id).subquery()).c
-    keys = ([] if group is None else [p.name]) + ([p.currency] if by_currency else [])
-    one_currency = and_(func.min(p.currency) == func.max(p.currency), func.min(p.currency) != UNKNOWN_CURRENCY)
+    keys = ([] if group is None else [p.name]) + ([p.currency, p.canonical_url] if by_currency else [])
+    one_currency = and_(func.min(p.canonical_url) == func.max(p.canonical_url),
+                        func.min(p.currency) == func.max(p.currency), func.min(p.currency) != UNKNOWN_CURRENCY)
 
     def average(side):
         return func.avg(case((side == 1, p.price)))
 
-    def share(flag, side):
-        return _pct(func.sum(flag * side), func.sum(side))
+    def eligible_count(side):
+        return func.sum(side * _flag(p.price.is_not(None)))
+
+    def share(name, side):
+        denominator = eligible_count(side) if name == "marked_down" else func.sum(side)
+        return _pct(func.sum(p[name] * side), denominator)
 
     after, before = func.sum(p.after), func.sum(p.before)
     enough = and_(after >= MIN_PRODUCTS, before >= MIN_PRODUCTS)
+    enough_prices = and_(eligible_count(p.after) >= MIN_PRODUCTS, eligible_count(p.before) >= MIN_PRODUCTS)
     return select(
         *([] if group is None else [p.name]),
+        eligible_count(p.at_end).label("eligible_products"),
+        func.sum(p.at_end * _flag(and_(p.price.is_not(None), p.discount.is_(None)))).label("missing_compare"),
+        case((one_currency, func.min(p.canonical_url))).label("price_source"),
         func.sum(p.at_end).label("products"), after.label("after"), before.label("before"),
         case((one_currency, func.min(p.currency))).label("currency"),
         case((one_currency, _round(average(p.at_end), 2))).label("average_price"),
-        case((and_(one_currency, enough), _round(average(p.after) - average(p.before), 2)))
+        case((and_(one_currency, enough_prices), _round(average(p.after) - average(p.before), 2)))
         .label("average_price_change"),
         *(column for name in ("marked_down", "sold_out") for column in (
-            _round(share(p[name], p.at_end)).label(f"{name}_share_pct"),
-            case((enough, _round(share(p[name], p.after) - share(p[name], p.before))))
+            _round(share(name, p.at_end)).label(f"{name}_share_pct"),
+            case((enough_prices if name == "marked_down" else enough, _round(share(name, p.after) - share(name, p.before))))
             .label(f"{name}_share_change_points"))),
     ).group_by(*keys).subquery()
 
 
-COMPARISON = (f"Changes compare each source's first and last complete collection in the period and leave out sources "
+COMPARISON = ("Advertised markdown shares use eligible products (in stock, positive price, known currency). "
+              f"Changes compare each source's first and last complete collection in the period and leave out sources "
               f"collected once. Changes in shares and averages need {MIN_PRODUCTS} products on both days.")
 
 
@@ -248,7 +263,8 @@ def _change(g):
 
 def _total(db: Session, period: Period, *columns: str, **extra) -> dict:
     g = _grouped(period, None)
-    row = db.execute(select(g.c.products, _change(g).label("products_change"), *(g.c[c] for c in columns))).mappings().one()
+    row = db.execute(select(g.c.products, g.c.eligible_products, g.c.missing_compare,
+                            _change(g).label("products_change"), *(g.c[c] for c in columns))).mappings().one()
     return _row("total", {**row, **extra})
 
 
@@ -263,7 +279,8 @@ def category_aggregation(db: Session, args: CategoryAggregation, sources: list[i
                _change(g).label("products_change"),
                case((and_(after >= MIN_PRODUCTS, before >= MIN_PRODUCTS),
                      _round(_pct(g.c.after, after) - _pct(g.c.before, before)))).label("share_change_points"),
-               g.c.marked_down_share_pct, g.c.marked_down_share_change_points, g.c.average_price, g.c.currency)
+               g.c.eligible_products, g.c.missing_compare, g.c.marked_down_share_pct,
+               g.c.marked_down_share_change_points, g.c.average_price, g.c.currency)
         .order_by(g.c.products.desc(), g.c.name).limit(MAX_ROWS)).mappings().all()
     groups = db.scalar(select(func.count()).select_from(g).where(g.c.products > 0))
     return {
@@ -302,15 +319,16 @@ def cross_brand_comparison(db: Session, args: CrossBrandComparison, sources: lis
                 "note": "Signals of medium or high confidence. Inferred from availability, not sales."}
     value, change = METRICS[args.metric]
     g = _grouped(period, ProductV2.vendor, by_currency=args.metric == "average_price")
-    columns = [g.c.name.label("brand"), g.c.products]
+    columns = [g.c.name.label("brand"), g.c.products, g.c.eligible_products, g.c.missing_compare]
     if change is None:
         columns.append(_change(g).label("products_change"))
     else:
         columns += [g.c[value], g.c[change]]
     if value == "average_price":
-        columns.append(g.c.currency)
+        columns.extend([g.c.currency, g.c.price_source])
+    groups = [g.c.currency, g.c.price_source] if value == "average_price" else []
     rows = db.execute(select(*columns).where(g.c.products > 0, g.c[value].is_not(None))
-                      .order_by(g.c[value].desc(), g.c.name).limit(MAX_ROWS)).mappings().all()
+                      .order_by(*groups, g.c[value].desc(), g.c.name).limit(MAX_ROWS)).mappings().all()
     note = COMPARISON
     if value == "average_price":
         note += " Average prices also move when the assortment changes, and currencies are not converted."
@@ -329,7 +347,9 @@ def price_history(db: Session, args: PriceHistory, sources: list[int]) -> dict:
     ids = [p.id for p in products]
 
     first, last = (select(VariantSnapshot).join(Variant, Variant.id == VariantSnapshot.variant_id)
-                   .where(VariantSnapshot.run_id.in_(runs), Variant.product_id.in_(ids)).subquery()
+                   .join(SourceRun, SourceRun.id == VariantSnapshot.run_id)
+                   .join(Source, Source.id == SourceRun.source_id)
+                   .where(eligible(VariantSnapshot), VariantSnapshot.run_id.in_(runs), Variant.product_id.in_(ids)).subquery()
                    for runs in (period.starts, period.comparable_ends))
     before, after = func.avg(first.c.price), func.avg(last.c.price)
     changes = {r["product_id"]: r for r in db.execute(
@@ -339,10 +359,11 @@ def price_history(db: Session, args: PriceHistory, sources: list[int]) -> dict:
         .join(first, first.c.variant_id == Variant.id).join(last, last.c.variant_id == Variant.id)
         .group_by(Variant.product_id)).mappings()}
 
-    daily = (select(Variant.product_id, VariantSnapshot.observed_on, func.min(VariantSnapshot.price).label("price"),
+    daily = (select(Variant.product_id, VariantSnapshot.observed_on, func.min(offer_price(VariantSnapshot)).label("price"),
                     func.max(_flag(VariantSnapshot.available)).label("in_stock"))
              .join(Variant, Variant.id == VariantSnapshot.variant_id)
              .join(SourceRun, SourceRun.id == VariantSnapshot.run_id)
+             .join(Source, Source.id == SourceRun.source_id)
              .where(Variant.product_id.in_(ids), SourceRun.complete,
                     VariantSnapshot.observed_on.between(args.date_range.start, args.date_range.end))
              .group_by(Variant.product_id, VariantSnapshot.observed_on).subquery())
@@ -365,7 +386,7 @@ def price_history(db: Session, args: PriceHistory, sources: list[int]) -> dict:
                             "observed_on": d.observed_on, "lowest_price": d.price, "in_stock": bool(d.in_stock),
                             "currency": currency(by_id[d.product_id])}) for i, d in enumerate(points, start=1)]
     return {"period": period, "rows": rows, "query": f"Prices of {len(ids)} products over the period",
-            "note": "First and last prices average the variants listed on both days. Rows d1 onwards are the days on "
+            "note": "First and last prices average eligible variants available on both days. Rows d1 onwards are the days on "
                     "which the lowest price or availability changed, newest first. "
                     + _truncated(MAX_POINTS * (len(points) == MAX_POINTS), "of these days")}
 
@@ -411,15 +432,34 @@ MIN_HISTORY = 5
 
 def anomaly_detection(db: Session, args: AnomalyDetection, sources: list[int]) -> dict:
     column, name, floor = ANOMALY_COLUMNS[args.metric]
+    daily = daily_agg.c
+    if args.metric in ("average_price", "markdown_share"):
+        # The legacy daily view includes unavailable variants. Recompute the
+        # bounded pricing window from complete runs without changing that view.
+        snap = VariantSnapshot
+        offers = (select(Source.id.label("source_id"), snap.observed_on, CATEGORY.label("category"),
+                         ProductV2.id, func.min(snap.price).label("price"),
+                         func.max(_flag(advertised(snap))).label("sale"))
+                  .select_from(snap).join(Variant, Variant.id == snap.variant_id)
+                  .join(ProductV2, ProductV2.id == Variant.product_id)
+                  .join(Source, Source.id == ProductV2.source_id)
+                  .join(SourceRun, SourceRun.id == snap.run_id)
+                  .where(Source.id.in_(sources), SourceRun.complete, eligible(snap),
+                         snap.observed_on.between(args.date_range.start - timedelta(days=60), args.date_range.end))
+                  .group_by(Source.id, snap.observed_on, CATEGORY, ProductV2.id).subquery().c)
+        keys = [offers.source_id, offers.category, offers.observed_on]
+        daily = select(*keys, func.avg(offers.price).label("avg_price"),
+                       (100.0 * func.avg(offers.sale)).label("markdown_pct")).group_by(*keys).subquery().c
+        column = daily[column.name]
     value = cast(column, Numeric)
-    window = {"partition_by": (daily_agg.c.source_id, daily_agg.c.category), "order_by": daily_agg.c.observed_on,
+    window = {"partition_by": (daily.source_id, daily.category), "order_by": daily.observed_on,
               "rows": (-HISTORY, -1)}
-    days = (select(daily_agg.c.source_id, daily_agg.c.category, daily_agg.c.observed_on, value.label("value"),
+    days = (select(daily.source_id, daily.category, daily.observed_on, value.label("value"),
                    func.avg(value).over(**window).label("typical"),
                    func.avg(value * value).over(**window).label("squares"),
                    func.count(value).over(**window).label("history"))
-            .where(daily_agg.c.source_id.in_(sources), column.is_not(None),
-                   daily_agg.c.observed_on.between(args.date_range.start - timedelta(days=60), args.date_range.end))
+            .where(daily.source_id.in_(sources), column.is_not(None),
+                   daily.observed_on.between(args.date_range.start - timedelta(days=60), args.date_range.end))
             .subquery().c)
     difference = days.value - days.typical
     variance = days.squares - days.typical * days.typical
@@ -444,6 +484,7 @@ def anomaly_detection(db: Session, args: AnomalyDetection, sources: list[int]) -
     return {"period": Period(db, sources, args.date_range), "rows": _rows(rows),
             "note": f"Typical is the average of up to {HISTORY} preceding collections of the same source and category "
                     f"(at least {MIN_HISTORY}). Listed days differ from it by more than two standard deviations."
+                    + (" Markdown shares use eligible products." if args.metric == "markdown_share" else "")
                     + ("" if rows else " None found."),
             "query": f"Unusual days for {args.metric.replace('_', ' ')}"}
 

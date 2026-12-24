@@ -8,7 +8,7 @@ null rather than a fabricated number.
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from sqlalchemy import Date, Integer, Numeric, Text, column, func, select, table
+from sqlalchemy import case, Date, Integer, Numeric, Text, column, func, select, table
 from sqlalchemy.orm import Session
 
 from catalog import Listing, Period, now, run_ids
@@ -27,7 +27,7 @@ daily_agg = table(
 
 # Discount buckets shown in the Promotion widget
 PROMO_TIERS = [
-    ("Full price", lambda d: d <= 0),
+    ("No advertised discount", lambda d: d == 0),
     ("Up to 20% off", lambda d: 0 < d <= 20),
     ("20–40% off", lambda d: 20 < d <= 40),
     ("40–60% off", lambda d: 40 < d <= 60),
@@ -64,10 +64,11 @@ def _add(total: int | None, value: int | None) -> int | None:
     return total if value is None else (total or 0) + value
 
 
-def category_trends(db: Session, period: Period) -> list[dict]:
+def category_trends(db: Session, listing: Listing) -> list[dict]:
     """Assortment per category across sources, and how it changed since each source's baseline.
     Only product counts are summed: average prices may be in different currencies."""
-    out = defaultdict(lambda: {"count": 0, "marked_down": 0.0, "change": None, "new": None, "delisted": None})
+    period = listing.period
+    out = defaultdict(lambda: {"count": 0, "marked_down": 0, "eligible": 0, "change": None, "new": None, "delisted": None})
     if not period.latest:
         return []
     start = min(r.observed_on for r in (*period.baseline.values(), *period.latest.values()))
@@ -79,7 +80,6 @@ def category_trends(db: Session, period: Period) -> list[dict]:
         row = out[r.category]
         if r.observed_on == latest:
             row["count"] += r.product_count
-            row["marked_down"] += float(r.markdown_pct or 0) * r.product_count / 100
             if baseline:
                 row["change"] = _add(row["change"], r.product_count)
         if baseline and r.observed_on == baseline.observed_on:
@@ -87,9 +87,15 @@ def category_trends(db: Session, period: Period) -> list[dict]:
         if baseline and r.observed_on > baseline.observed_on:
             row["new"] = _add(row["new"], r.new_products)
             row["delisted"] = _add(row["delisted"], r.delisted_products)
-    result = [{"category": name, "count": r["count"], "change": r["change"], "new": r["new"],
+    facts = listing.facts.c
+    for category, count, discounted in db.execute(
+        select(CATEGORY, func.count(facts.price), func.sum(case((facts.discount_pct > 0, 1), else_=0)))
+        .select_from(listing.facts).join(ProductV2, ProductV2.id == facts.product_id).group_by(CATEGORY)
+    ):
+        out[category].update(eligible=count, marked_down=discounted)
+    result = [{"category": name, "eligible": r["eligible"], "count": r["count"], "change": r["change"], "new": r["new"],
                "delisted": r["delisted"],
-               "markdown_pct": round(r["marked_down"] / r["count"] * 100, 1) if r["count"] else None}
+               "markdown_pct": round(r["marked_down"] / r["eligible"] * 100, 1) if r["eligible"] else None}
               for name, r in out.items() if r["count"] or r["change"] or r["delisted"]]
     return sorted(result, key=lambda r: (-r["count"], r["category"]))
 
@@ -129,7 +135,7 @@ class _ShareChange:
 def build(db: Session, sources, category: str | None = None) -> dict:
     listing = Listing(db, sources)
     query = listing.query.order_by(*listing.by_demand)
-    products = listing.cards(query.where(CATEGORY == category) if category else query)
+    products = listing.cards(query.where(CATEGORY == category) if category else query, include_evidence=False)
     total = len(products)
     if not total:
         return {"total": 0, "assortment": [], "colors": [], "materials": [], "styles": [],
@@ -164,15 +170,18 @@ def build(db: Session, sources, category: str | None = None) -> dict:
 
     # Prices in different currencies cannot share a distribution.
     by_brand: dict[tuple, list[float]] = defaultdict(list)
-    for p in products:
-        by_brand[p["brand"], p["currency"]].append(p["price"])
-    price_range = [{"brand": brand, "currency": currency, "count": len(prices), **_quantiles(prices)}
-                   for (brand, currency), prices in sorted(by_brand.items(), key=lambda kv: -len(kv[1]))[:6]]
+    priced = [p for p in products if p["price"] is not None]
+    for p in priced:
+        by_brand[p["brand"], p["currency"], p["market"] or p["source"]].append(p["price"])
+    price_range = [{"brand": brand, "currency": currency, "scope": scope, "count": len(prices), **_quantiles(prices)}
+                   for (brand, currency, scope), prices in sorted(by_brand.items(), key=lambda kv: -len(kv[1]))[:6]]
 
-    promotion = []
+    missing = sum(p["discount_pct"] is None for p in priced)
+    promotion = [{"tier": "Comparison price unknown", "count": missing,
+                  "pct": round(missing / len(priced) * 100, 1)}] if priced else []
     for label, test in PROMO_TIERS:
-        n = sum(1 for p in products if test(p["discount_pct"]))
-        promotion.append({"tier": label, "count": n, "pct": round(n / total * 100, 1)})
+        n = sum(1 for p in priced if p["discount_pct"] is not None and test(p["discount_pct"]))
+        promotion.append({"tier": label, "count": n, "pct": round(n / len(priced) * 100, 1) if priced else 0})
 
     return {
         "total": total,
@@ -185,7 +194,7 @@ def build(db: Session, sources, category: str | None = None) -> dict:
         "prints": prints,
         "price_range": price_range,
         "promotion": promotion,
-        "in_demand": [p for p in products if p["signal"]][:10],
+        "in_demand": listing.cards(query.where(listing.signal.signal_type.is_not(None), CATEGORY == category if category else True).limit(10)),
         "categories": [{"name": k, "count": v} for k, v in categories.most_common()],
         "enriched_pct": round(db.scalar(select(func.count(ProductV2.id)).where(
             ProductV2.id.in_([p["id"] for p in products]), ProductV2.enriched)) / total * 100),

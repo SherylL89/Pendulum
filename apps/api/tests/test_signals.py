@@ -56,6 +56,7 @@ def observe(variants, partial=(), missing_runs=(), url="https://shop.test", titl
                 complete = i not in partial
                 runs[day(i)] = r = SourceRun(
                     source_id=source.id, observed_on=day(i), started_at=at(i), items_found=1,
+                    completed_at=datetime.now(timezone.utc),
                     status="success" if complete else "partial", complete=complete)
                 db.add(r)
         db.flush()

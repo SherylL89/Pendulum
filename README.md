@@ -75,6 +75,7 @@ The API and CLI read the process environment. Only Docker Compose loads `.env`.
 | `JWT_SECRET` | Always | Signs sessions and unsubscribe links. At least 32 random bytes, the same on every process |
 | `ALLOWED_ORIGINS` | Production | Comma-separated web origins. Defaults to `http://localhost:3000` |
 | `NEXT_PUBLIC_API_URL` | Production | API address for the web app, read at build time. Defaults to `http://localhost:8000` |
+| `PENDULUM_SOURCE_MARKETS` | Pricing | Optional JSON map of canonical store URLs to verified uppercase country codes, e.g. `{"https://brand.example":"US"}`. Only show a cross-store price gap for matching known markets and currencies. Otherwise show separate dated offers. |
 | `SCRAPE_SOURCES` | Collection | JSON list of Shopify feeds to collect |
 | `OPERATOR_TENANT_ID` | Operators | Tenant whose admins may use `/admin/*`, `/discovery/*`, `/sources/health`, `/health/db` and `/health/freshness`. Unset, nobody can |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_WEB_URL` | Team invites | Email delivery and the web address its links open |

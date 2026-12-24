@@ -110,21 +110,23 @@ def dashboard(days: int = Query(catalog.CHANGE_DAYS, ge=1, le=366), db: Session 
     watched = signals._watched(user.tenant_id)
     listing = catalog.Listing(db, watched, days)
     facts, period = listing.facts.c, listing.period
-    total, on_sale = db.execute(select(
-        func.count(), func.coalesce(func.sum(case((facts.discount_pct > 0, 1), else_=0)), 0))
+    total, eligible, covered, comparable, on_sale = db.execute(select(
+        func.count(facts.product_id), func.count(facts.price), func.count(facts.discount_pct), func.count(facts.price_then),
+        func.coalesce(func.sum(case((facts.discount_pct > 0, 1), else_=0)), 0))
         .select_from(listing.facts)).one()
     change = func.abs(1.0 * facts.price_now / facts.price_then - 1)
     movers = listing.query.where(facts.price_now != facts.price_then).order_by(change.desc(), ProductV2.id).limit(8)
-    categories = analytics.category_trends(db, period)
+    categories = analytics.category_trends(db, listing)
     new = [c["new"] for c in categories if c["new"] is not None]
     return {
         "preference": {
             "categories": pref.categories if pref else [],
             "competitors": pref.competitors if pref else [],
         },
-        "tracking": {**signals._tracking(db, watched), "observed_on": period.observed_on, "since": period.since},
+        "tracking": {**signals._tracking(db, watched), **period.coverage, "observed_on": period.observed_on, "since": period.since},
         # new_items is null until there are two complete collections to compare
         "stats": {"all_items": total, "new_items": sum(new) if new else None, "sale_items": on_sale},
+        "pricing": {"eligible": eligible, "missing_compare": eligible - covered, "comparable": comparable},
         "movers": listing.cards(movers),
         "categories": categories,
     }
@@ -138,6 +140,7 @@ def products(
     brand: str | None = None,
     color: str | None = None,
     material: str | None = None,
+    all_listings: bool = False,
     price_min: float | None = None,
     price_max: float | None = None,
     sort: Literal["demand", "newest", "markdown"] = "demand",
@@ -148,7 +151,7 @@ def products(
 ):
     listing = catalog.Listing(db, signals._watched(tenant_id))
     facts = listing.facts.c
-    q = listing.query
+    q = listing.query if all_listings else listing.query.where(facts.price.is_not(None))
     if category:
         q = q.where(signals.CATEGORY == category)
     if brand:
@@ -165,7 +168,7 @@ def products(
     order = {
         "demand": listing.by_demand,
         "newest": (ProductV2.published_at.desc().nulls_last(), ProductV2.id),
-        "markdown": (facts.discount_pct.desc(), ProductV2.id),
+        "markdown": (facts.discount_pct.desc().nullslast(), ProductV2.id),
     }[sort]
 
     def options(expression):
@@ -182,7 +185,11 @@ def products(
 
 @app.get("/products/compare")
 def compare(ids: str, db: Session = Depends(get_db)):
-    return catalog.by_ids(db, _int_ids(ids.split(","))[:6])
+    cards = catalog.by_ids(db, _int_ids(ids.split(","))[:6])
+    for card in cards:
+        if card["exclusion"]:
+            card.update(price=None, price_max=None, discount_pct=None)
+    return cards
 
 
 def _int_ids(values) -> list[int]:

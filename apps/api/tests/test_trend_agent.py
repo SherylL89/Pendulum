@@ -524,3 +524,16 @@ def test_a_crash_leaves_the_report_failed(shops, monkeypatch):
     monkeypatch.setattr(trend_agent, "write_by_rules", lambda _: 1 / 0)
     report = generate(shops.a)
     assert report["status"] == "failed" and "division" not in report["error"]
+
+
+def test_report_prices_exclude_unavailable_and_zero_offers(clients):
+    client, _ = clients
+    pid, source = observe({"S": ["1@120", "0@12/100"], "M": ["1@100", "1@80"]})
+    observe({"One": ["1@100", "1@0/100"]}, title="Zero")
+    watch(client, source)
+    box = Toolbox(client.tenant_id)
+    category = row(box.run("category_aggregation", {"date_range": WEEK}), "r1")
+    assert category["average_price"] == 80 and category["marked_down_share_pct"] == 0
+    assert category["eligible_products"] == category["missing_compare"] == 1
+    prices = row(box.run("price_history", {"date_range": WEEK, "product_ids": [pid]}), "r1")
+    assert (prices["first_price"], prices["last_price"], prices["price_change"]) == (100, 80, -20)

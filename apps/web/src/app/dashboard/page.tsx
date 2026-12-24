@@ -15,7 +15,8 @@ import { formatDate } from "@/lib/signals";
 
 type Dash = {
   preference: { categories: string[]; competitors: string[] };
-  tracking: Tracking & { observed_on: string | null; since: string | null };
+  tracking: Tracking & { complete_sources: number; stale_sources: number; observed_on: string | null; since: string | null };
+  pricing: { eligible: number; missing_compare: number; comparable: number };
   stats: { all_items: number; new_items: number | null; sale_items: number };
   movers: ProductT[];
   categories: CategoryTrend[];
@@ -76,10 +77,14 @@ export default function Dashboard() {
             <>
               <div className="grid grid-cols-3 gap-4">
                 <Stat label="Products listed" value={d.stats.all_items} />
-                <Stat label="New products" value={d.stats.new_items} />
-                <Stat label="Products on sale" value={d.stats.sale_items} />
+                <Stat label="Newly observed" value={d.stats.new_items} />
+                <Stat label="Advertised discounts" value={d.stats.sale_items} />
               </div>
 
+              <p className="text-sm text-ink/70">
+                {d.pricing.eligible} eligible products · {d.pricing.missing_compare} without a comparison price · {d.stats.all_items - d.pricing.eligible} excluded.
+                {" "}Prices require stock, a positive amount and a known currency. {d.tracking.complete_sources} of {d.tracking.sources} stores have complete data. {d.tracking.stale_sources} excluded from pricing after 26 hours. { !d.tracking.since && "First collection establishes a baseline." }
+              </p>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="card p-5">
                   <h2 className="font-semibold">Assortment by category</h2>
@@ -89,7 +94,7 @@ export default function Dashboard() {
                   <h2 className="font-semibold mb-4">Largest price changes</h2>
                   {d.movers.length === 0 && (
                     <p className="text-sm text-ink/60">
-                      {d.tracking.since ? "No price changes in this period." : "Price changes appear after a second complete collection."}
+                      {d.pricing.comparable ? "No changes among comparable products." : "No eligible variants observed on two complete dates."}
                     </p>
                   )}
                   <div className="grid grid-cols-2 gap-3">

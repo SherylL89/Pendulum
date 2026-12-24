@@ -21,16 +21,16 @@ export default function Preview({ stores, viewer }: { stores: number; viewer: bo
         <p className="text-sm text-ink/60">Your first complete collection will replace this example.</p>
       </div>
       <div className="grid sm:grid-cols-3 gap-4 border-b border-ink/10 pb-5">
-        {[["Products listed", "1,280"], ["Products on sale", "256"], ["Share on sale", "20%"]].map(([label, value]) =>
+        {[["Eligible products", "1,280"], ["Advertised discounts", "256"], ["Share of eligible products discounted", "20%"]].map(([label, value]) =>
           <div key={label}><div className="text-sm text-ink/60">{label}</div><div className="font-display text-3xl font-bold">{value}</div></div>)}
       </div>
       <div className="grid lg:grid-cols-2 gap-8">
         <div>
           <h3 className="font-bold mb-1">Assortment by category</h3>
-          <div className="flex gap-4 text-xs text-ink/60 mb-4"><span><b className="text-accent">●</b> Full price</span><span><b className="text-indigo-300">●</b> On sale</span></div>
+          <div className="flex gap-4 text-xs text-ink/60 mb-4"><span><b className="text-accent">●</b> No discount shown</span><span><b className="text-indigo-300">●</b> Advertised discount</span></div>
           {mix.map(([name, count, sale]) => <div key={name} className="flex items-center text-sm gap-3 my-3">
             <span className="w-20">{name}</span>
-            <div className="flex-1 flex h-3 rounded overflow-hidden bg-ink/5" title={sale + " on sale"}>
+            <div className="flex-1 flex h-3 rounded overflow-hidden bg-ink/5" title={sale + " advertised discounts"}>
               <div className="bg-accent" style={{width: (count-sale)/384*100+"%"}}/>
               <div className="bg-indigo-300" style={{width: sale/384*100+"%"}}/>
             </div><span className="tabular-nums">{count}</span>

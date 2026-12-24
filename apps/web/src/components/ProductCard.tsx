@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { ProductT } from "@/lib/api";
-import { Price, PriceChange } from "./Price";
+import { Advertised, Price, PriceChange } from "./Price";
 import Swatch from "./Swatch";
 
 export default function ProductCard({
@@ -39,7 +39,7 @@ export default function ProductCard({
       </div>
       <div className="text-sm text-ink/60">
         {product.available} of {product.variants} variants in stock
-        {product.discount_pct > 0 && `, up to ${Math.round(product.discount_pct)}% off`}
+        {!product.exclusion && <div><Advertised product={product} /></div>}
       </div>
       <div className="flex items-center justify-between text-sm">
         <Link href={`/product/${product.id}`} className="btn !px-3 !py-1.5">View detail</Link>

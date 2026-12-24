@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 import auth
 from catalog import Listing
+from pricing import CURRENCIES, eligible, market, percentage
 from db import get_db
 from models import ProductV2, Source, SourceRun, Variant, VariantSnapshot
 from signals import CATEGORY, UNKNOWN_CURRENCY, _tracking, _watched
@@ -62,14 +63,15 @@ def _quantiles(values: list[float]) -> dict | None:
 
 
 def _currency(raw: str | None) -> str | None:
-    return None if raw == UNKNOWN_CURRENCY else raw
+    return raw if raw in CURRENCIES else None
 
 
 def _tier_case(col):
-    """SQLAlchemy CASE mapping discount_pct → a tier label. NULL treated as full price."""
-    c = func.coalesce(col, 0.0)
+    """Only positive advertised discounts enter the chart."""
+    c = col
     return case(
-        (c <= 0, "Full price"),
+        (c.is_(None), "Unknown"),
+        (c <= 0, "No discount"),
         (c <= 20, "Up to 20%"),
         (c <= 40, "20–40%"),
         (c <= 60, "40–60%"),
@@ -93,6 +95,7 @@ def _build_base(listing: Listing, category: str | None, source_id: int | None):
                 (Source.currency == UNKNOWN_CURRENCY, None), else_=Source.currency
             ).label("currency"),
             fc.discount_pct,
+            fc.raw_advertised,
             fc.price,
             fc.price_now,
             fc.price_then,
@@ -110,10 +113,10 @@ def _build_base(listing: Listing, category: str | None, source_id: int | None):
 
 # ───────────────────────── aggregate builder ─────────────────────────
 
-_ADV_NOTE = "Largest discount on any variant against the store’s comparison price. Promo conditions are unknown."
+_ADV_NOTE = "Largest advertised discount on an available, positively priced variant against the store’s comparison price. Promo conditions are unknown."
 
 _DROP_NOTE_HAS = (
-    "Average price fell across variants seen in both the first and latest complete runs in the selected window. "
+    "Average price fell across eligible variants in both the first and latest complete runs in the selected window. "
     "Does not distinguish promotions from permanent price changes."
 )
 
@@ -127,6 +130,9 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
         return _empty()
 
     base = _build_base(listing, category, source_id)
+    all_count, raw_advertised = db.execute(select(
+        func.count(), func.coalesce(func.sum(base.c.raw_advertised), 0)).select_from(base)).one()
+    base = select(base).where(base.c.price.is_not(None)).subquery()
     bc = base.c
 
     _has_drop = and_(bc.price_then > 0, bc.price_now < bc.price_then)
@@ -135,6 +141,7 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
     # --- Overall aggregate (single SQL query) ---
     agg = db.execute(select(
         func.count().label("total"),
+        func.count(bc.discount_pct).label("covered"),
         func.coalesce(func.sum(case((bc.discount_pct > 0, 1), else_=0)), 0).label("adv_count"),
         func.avg(case((bc.discount_pct > 0, bc.discount_pct))).label("avg_adv"),
         func.coalesce(func.sum(case((_is_comparable, 1), else_=0)), 0).label("comparable"),
@@ -165,27 +172,27 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
     ]
 
     # --- By currency: quantiles need Python, so fetch (currency, price, discount_pct) rows ---
-    cur_rows = db.execute(select(bc.currency, bc.price, bc.discount_pct).select_from(base)).all()
-    by_cur: dict[str, dict] = {}
+    cur_rows = db.execute(select(bc.source_url, bc.currency, bc.price, bc.discount_pct).select_from(base)).all()
+    by_cur: dict[tuple, dict] = {}
     for r in cur_rows:
         cur = r.currency or "Unknown"
-        entry = by_cur.setdefault(cur, {"prices": [], "disc_pcts": []})
+        entry = by_cur.setdefault((cur, market(r.source_url) or r.source_url), {"prices": [], "disc_pcts": []})
         if r.price is not None:
             entry["prices"].append(float(r.price))
         if r.discount_pct and r.discount_pct > 0:
             entry["disc_pcts"].append(float(r.discount_pct))
 
     by_currency = []
-    for cur, e in sorted(by_cur.items(), key=lambda x: -len(x[1]["prices"])):
+    for (cur, scope), e in sorted(by_cur.items(), key=lambda x: -len(x[1]["prices"])):
         cnt = len(e["prices"])
         disc = len(e["disc_pcts"])
         q_data = _quantiles(e["prices"])
         by_currency.append({
-            "currency": cur,
+            "currency": cur, "scope": scope,
             "total": cnt,
             "discounted": disc,
             "discounted_pct": round(disc / cnt * 100, 1) if cnt else 0,
-            "avg_discount_pct": round(sum(e["disc_pcts"]) / disc, 1) if disc else None,
+            "avg_discount_pct": percentage(sum(e["disc_pcts"]) / disc) if disc else None,
             **(q_data or {}),
         })
 
@@ -193,6 +200,7 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
     cat_rows = db.execute(select(
         bc.category,
         func.count().label("total"),
+        func.count(bc.discount_pct).label("covered"),
         func.coalesce(func.sum(case((bc.discount_pct > 0, 1), else_=0)), 0).label("adv_count"),
         func.avg(case((bc.discount_pct > 0, bc.discount_pct))).label("avg_adv"),
         func.coalesce(func.sum(case((_is_comparable, 1), else_=0)), 0).label("comparable"),
@@ -202,10 +210,10 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
     by_category = [
         {
             "category": r.category,
-            "total": r.total,
+            "total": r.total, "missing_compare": r.total - r.covered,
             "discounted": r.adv_count,
             "discounted_pct": round(r.adv_count / r.total * 100, 1) if r.total else 0,
-            "avg_discount_pct": round(float(r.avg_adv), 1) if r.avg_adv else None,
+            "avg_discount_pct": percentage(r.avg_adv) if r.avg_adv else None,
             "comparable": r.comparable,
             "price_drops": r.drop_count,
             "price_drop_pct": round(r.drop_count / r.comparable * 100, 1) if r.comparable else None,
@@ -219,6 +227,7 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
         bc.source_url,
         bc.currency,
         func.count().label("total"),
+        func.count(bc.discount_pct).label("covered"),
         func.coalesce(func.sum(case((bc.discount_pct > 0, 1), else_=0)), 0).label("adv_count"),
         func.avg(case((bc.discount_pct > 0, bc.discount_pct))).label("avg_adv"),
         func.coalesce(func.sum(case((_is_comparable, 1), else_=0)), 0).label("comparable"),
@@ -233,10 +242,10 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
             "source_id": r.source_id,
             "url": r.source_url,
             "currency": r.currency,
-            "total": r.total,
+            "total": r.total, "missing_compare": r.total - r.covered,
             "discounted": r.adv_count,
             "discounted_pct": round(r.adv_count / r.total * 100, 1) if r.total else 0,
-            "avg_discount_pct": round(float(r.avg_adv), 1) if r.avg_adv else None,
+            "avg_discount_pct": percentage(r.avg_adv) if r.avg_adv else None,
             "comparable": r.comparable,
             "price_drops": r.drop_count,
             "price_drop_pct": round(r.drop_count / r.comparable * 100, 1) if r.comparable else None,
@@ -246,11 +255,12 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
     ]
 
     return {
-        "total": total,
+        "total": total, "all_listings": all_count, "missing_compare": total - agg.covered,
+        "raw_advertised": raw_advertised,
         "advertised": {
             "count": adv_count,
             "penetration_pct": round(adv_count / total * 100, 1) if total else 0,
-            "avg_discount_pct": round(float(agg.avg_adv), 1) if agg.avg_adv else None,
+            "avg_discount_pct": percentage(agg.avg_adv) if agg.avg_adv else None,
             "by_tier": adv_tiers,
             "note": _ADV_NOTE,
         },
@@ -269,7 +279,7 @@ def _aggregate(db: Session, listing: Listing, category: str | None, source_id: i
 
 def _empty() -> dict:
     return {
-        "total": 0,
+        "total": 0, "all_listings": 0, "missing_compare": 0, "raw_advertised": 0,
         "advertised": {
             "count": 0,
             "penetration_pct": 0,
@@ -306,7 +316,7 @@ def _day_one_sale(
         .where(SourceRun.source_id.in_(watched), SourceRun.complete)
     )
     _note = (
-        "Products whose first complete-run snapshot had compare_at_price > price. "
+        "Eligible products discounted when first observed. The first import establishes a baseline. Launch dates are unverified. "
         "Only covers products first collected within this lookback window."
     )
     if not latest_on:
@@ -356,7 +366,8 @@ def _day_one_sale(
             new_pids.c.product_id == Variant.product_id,
             new_pids.c.first_on == VariantSnapshot.observed_on,
         ))
-        .where(SourceRun.complete)
+        .join(Source, Source.id == SourceRun.source_id)
+        .where(SourceRun.complete, eligible(VariantSnapshot))
         .group_by(Variant.product_id)
     ).subquery("hd")
 
@@ -410,7 +421,7 @@ def markdowns_summary(
 
     return {
         "tracking": {
-            **tracking,
+            **tracking, **listing.period.coverage,
             "as_of": listing.period.observed_on,
             "since": listing.period.since,
         },
@@ -432,6 +443,8 @@ def markdowns_products(
     days: int = Query(LOOKBACK_DEFAULT, ge=1, le=365),
     category: str | None = None,
     source_id: int | None = None,
+    all_listings: bool = False,
+    missing_compare: bool = False,
     only_advertised: bool = False,
     only_drops: bool = False,
     sort: Literal["discount", "drop", "demand"] = "discount",
@@ -449,6 +462,10 @@ def markdowns_products(
     listing = Listing(db, watched, days)
     facts = listing.facts.c
     q = listing.query
+    if not all_listings or missing_compare:
+        q = q.where(facts.price.is_not(None))
+    if missing_compare:
+        q = q.where(facts.discount_pct.is_(None))
 
     if category:
         q = q.where(CATEGORY == category)

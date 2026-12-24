@@ -4,7 +4,7 @@ import { useApi } from "@/lib/useApi";
 import Link from "next/link";
 import { type ProductT } from "@/lib/api";
 import { formatDate, formatPrice, TYPE_LABEL } from "@/lib/signals";
-import { Price, PriceChange } from "@/components/Price";
+import { Advertised, Price, PriceChange } from "@/components/Price";
 import { ConfidenceChip } from "@/components/SignalEvidence";
 import Swatch from "@/components/Swatch";
 import PriceChart, { type Day } from "./chart";
@@ -43,7 +43,8 @@ export default function ProductDetail({ params }: { params: { id: string } }) {
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
             <div className="text-2xl font-bold"><Price product={p} /></div>
             <PriceChange product={p} />
-            {p.listed && <Link href={`/matches?product_id=${p.id}`} className="btn">Find similar styles →</Link>}
+            {!p.exclusion && <div className="text-sm"><Advertised product={p} /></div>}
+            {!p.exclusion && <Link href={`/matches?product_id=${p.id}`} className="btn">Find similar styles →</Link>}
             {p.change_since && <span className="text-sm text-ink/60">since {formatDate(p.change_since)}</span>}
           </div>
           {p.observed_on && (
@@ -70,7 +71,7 @@ export default function ProductDetail({ params }: { params: { id: string } }) {
       </div>
 
       <section className="card p-6">
-        <h2 className="font-semibold mb-4">Sizes and colors</h2>
+        <h2 className="font-semibold mb-4">Sizes and colors · raw observations</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-xs text-ink/60">
@@ -86,7 +87,7 @@ export default function ProductDetail({ params }: { params: { id: string } }) {
                   <td className="py-2 pr-4 text-ink/60">{v.sku}</td>
                   <td className="py-2 pr-4 whitespace-nowrap">
                     {formatPrice(v.price, p.currency)}
-                    {v.compare_at_price !== null && v.compare_at_price > v.price && (
+                    {v.listed && v.available && v.price > 0 && v.compare_at_price !== null && v.compare_at_price > v.price && (
                       <s className="ml-2 text-ink/60">{formatPrice(v.compare_at_price, p.currency)}</s>
                     )}
                   </td>
@@ -101,7 +102,7 @@ export default function ProductDetail({ params }: { params: { id: string } }) {
       </section>
 
       <section className="card p-6">
-        <h2 className="font-semibold mb-4">Price history</h2>
+        <h2 className="font-semibold mb-4">Eligible price history</h2>
         <PriceChart history={p.history} currency={p.currency} />
       </section>
     </div>

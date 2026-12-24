@@ -33,11 +33,17 @@ export function post<T>(path: string, body?: unknown): Promise<T | null> {
 }
 
 /** A collected product. Prices are in `currency` and null when no complete collection saw it. */
+export type Offer = {
+  variant_id: number; size: string | null; color: string | null; price: number; compare_at_price: number | null;
+};
+
 export type ProductT = {
+  market: string | null; review_price: boolean; exclusion: string | null;
+  price_offer: Offer | null; discount_offer: Offer | null;
   id: number; name: string; brand: string; source: string; currency: string | null;
   category: string; subcategory: string | null; material: string | null; color: string | null;
   print: string | null; image_url: string; published_on: string | null; first_seen_on: string;
-  price: number | null; price_max: number | null; discount_pct: number;
+  price: number | null; price_max: number | null; discount_pct: number | null;
   change_pct: number | null; change_since: string | null;
   variants: number; available: number; observed_on: string | null; listed: boolean;
   signal: { signal_type: "demand" | "sellout"; confidence: "high" | "medium" | "low"; observed_on: string } | null;

@@ -54,7 +54,7 @@ export default function Reports() {
         <div>
           <h1 className="font-display text-4xl font-bold">Reports</h1>
           <p className="text-sm text-ink/60 mt-1">
-            Weekly analysis of the stores you watch. Select a figure to see the data behind it.
+            Weekly analysis of the stores you watch. Select a figure to see the data behind it. New reports calculate advertised discount shares over products with an available, positive price in a known currency.
           </p>
         </div>
         <div className="text-right shrink-0">

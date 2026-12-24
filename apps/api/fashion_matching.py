@@ -1,5 +1,6 @@
 """Read-only cross-store comparison. Keyset pages bound CPU, payload and memory."""
-import re
+from pricing import fresh_since, eligible, market
+from catalog import offer_details
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
@@ -9,7 +10,7 @@ from auth import current_tenant
 from db import get_db
 from fashion_rules import GARMENTS, classify, compare
 from models import ProductV2 as Product, Source, SourceRun, Variant, VariantSnapshot as Snapshot
-from signals import UNKNOWN_CURRENCY, _watched
+from signals import _watched
 
 router = APIRouter(prefix="/matches")
 PAGE = 12
@@ -25,25 +26,26 @@ def _current(tenant_id):
     # Keep this lookup nested so SQLite cannot rescan an entire run per product.
     price = (select(Snapshot.price).where(Snapshot.variant_id == Variant.id,
                                          Snapshot.run_id == SourceRun.id,
-                                         Snapshot.observed_on == SourceRun.observed_on)
-             .correlate(Variant, SourceRun))
+                                         Snapshot.observed_on == SourceRun.observed_on, eligible(Snapshot))
+             .correlate(Variant, SourceRun, Source))
     variants = select(Variant.id).where(Variant.product_id == Product.id).correlate(Product)
     return (select(Product.id, Product.source_id, Product.title, Product.vendor, Product.image_url,
                    Product.raw_category, Product.normalized_category, Product.normalized_subcategory,
                    Product.normalized_material, Product.normalized_color, Product.normalized_print,
                    Source.canonical_url, Source.currency, SourceRun.observed_on,
-                   variants.with_only_columns(func.min(price.scalar_subquery())).scalar_subquery().label("price"))
+                   SourceRun.id.label("run_id"))
             .select_from(Product).join(Source, Product.source_id == Source.id)
             .join(SourceRun, SourceRun.id == latest)
-            .where(Product.source_id.in_(_watched(tenant_id)), Source.status == "active",
+            .where(Product.source_id.in_(_watched(tenant_id)), Source.status == "active", SourceRun.completed_at >= fresh_since(),
                    variants.where(price.exists()).exists()))
 
 
-def _card(row):
-    currency = row.currency if re.fullmatch("[A-Z]{3}", row.currency) and row.currency != UNKNOWN_CURRENCY else None
-    return {"id": row.id, "name": row.title, "brand": row.vendor, "source": row.canonical_url,
-            "image_url": row.image_url or "", "currency": currency, "price": row.price,
-            "observed_on": row.observed_on}
+def _cards(db, rows):
+    details = offer_details(db, [r.id for r in rows], {r.run_id for r in rows})
+    return [{"id": r.id, "name": r.title, "brand": r.vendor, "source": r.canonical_url,
+             "image_url": r.image_url or "", "currency": r.currency,
+             "observed_on": r.observed_on, "market": market(r.canonical_url), **details[r.id]}
+            for r in rows if r.id in details]
 
 
 @router.get("/search")
@@ -55,11 +57,12 @@ def search(q: str = Query("", max_length=100), after: int = Query(0, ge=0, le=MA
                                   (Product.title, Product.vendor, Source.canonical_url, Product.raw_category,
                                    Product.normalized_category, Product.normalized_subcategory))))
     rows = db.execute(query.order_by(Product.id).limit(PAGE + 1)).all()
-    return {"items": [_card(row) for row in rows[:PAGE]], "next": rows[PAGE - 1].id if len(rows) > PAGE else None}
+    return {"items": _cards(db, rows[:PAGE]), "next": rows[PAGE - 1].id if len(rows) > PAGE else None}
 
 
 def _delta(base, match):
-    if base["currency"] and base["currency"] == match["currency"] and base["price"] > 0:
+    if (base["currency"] and base["currency"] == match["currency"] and base["price"] > 0
+            and match["price"] > 0 and base["market"] and base["market"] == match["market"]):
         return round(float(100 * (match["price"] - base["price"]) / base["price"]), 1)
     return None
 
@@ -70,10 +73,11 @@ def matches(product_id: int, after: int = Query(0, ge=0, le=MAX_ID),
     current = _current(tenant_id)
     row = db.execute(current.where(Product.id == product_id)).first() if 0 < product_id <= MAX_ID else None
     result = {"product": None, "matches": [], "next": None, "checked": 0}
-    if row is None:
-        return {**result, "reason": "This product is outside your active stores or missing from the latest complete collection."}
+    anchors = _cards(db, [row]) if row else []
+    if not anchors:
+        return {**result, "reason": "This product is outside your active stores or has no eligible offer in a complete collection within 26 hours."}
     anchor = classify(row)
-    result["product"] = base = {**_card(row), "profile": anchor}
+    result["product"] = base = {**anchors[0], "profile": anchor}
     if not anchor:
         return {**result, "reason": "We couldn’t identify a supported garment in this product’s text."}
     if not set(anchor["attributes"]) - {"Color", "Audience"}:
@@ -95,9 +99,11 @@ def matches(product_id: int, after: int = Query(0, ge=0, le=MAX_ID),
         result["checked"] += 1
         profile = classify(candidate)
         if evidence := compare(anchor, profile):
-            card = _card(candidate)
-            ranked.append({**card, **evidence, "profile": profile, "delta": _delta(base, card)})
-    result["matches"] = sorted(ranked, key=lambda item: (-item["score"], item["id"]))[:PAGE]
+            ranked.append((candidate, {**evidence, "profile": profile}))
+    top = sorted(ranked, key=lambda pair: (-pair[1]["score"], pair[0].id))[:PAGE]
+    by_id = {candidate.id: evidence for candidate, evidence in top}
+    result["matches"] = [{**card, **by_id[card["id"]], "delta": _delta(base, card)}
+                         for card in _cards(db, [candidate for candidate, _ in top])]
     if not ranked:
         result["reason"] = "No comparable style in this group. We need another watched store with the same garment and a shared feature."
     return result

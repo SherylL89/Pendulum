@@ -24,6 +24,7 @@ export default function Performance() {
   const [brand, setBrand] = useState("");
   const [color, setColor] = useState("");
   const [material, setMaterial] = useState("");
+  const [allListings, setAllListings] = useState(false);
   const [priceMax, setPriceMax] = useState("");
   const [showFilters, setShowFilters] = useState(false);
 
@@ -36,12 +37,13 @@ export default function Performance() {
   if (brand) q.set("brand", brand);
   if (color) q.set("color", color);
   if (material) q.set("material", material);
+  if (allListings) q.set("all_listings", "true");
   if (priceMax) q.set("price_max", priceMax);
   q.set("sort", sort);
   q.set("limit", String(PAGE));
   q.set("offset", String(offset));
   const { data, failed } = useApi<ProductList>(`/products?${q}`);
-  useEffect(() => setOffset(0), [sort, category, brand, color, material, priceMax]);
+  useEffect(() => setOffset(0), [sort, category, brand, color, material, priceMax, allListings]);
   // Kept while the next list loads, so the selects do not lose their options.
   useEffect(() => {
     if (data) setChoices({ categories: data.categories, brands: data.brands });
@@ -132,6 +134,10 @@ export default function Performance() {
 
       {failed && <p role="alert">Unable to load data.</p>}
       {!data && !failed && <p>Loading…</p>}
+      <label className="block text-sm">
+        <input type="checkbox" checked={allListings} onChange={e => setAllListings(e.target.checked)} /> Show all listings
+        <span className="block text-xs text-ink/60">Benchmarks use available variants with positive prices in a known currency. Open details for raw observations.</span>
+      </label>
       {data && data.total === 0 && (
         <div className="card p-8 text-sm">
           {data.tracking.sources === 0 ? (

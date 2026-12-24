@@ -9,15 +9,17 @@ from datetime import date, timedelta
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session, aliased, defer
 
+from freshness import as_utc
+from pricing import fresh_since, CURRENCIES, discount, eligible, evidence, market, offer_price, percentage
 from derived import demand_signals
 from models import ProductV2, Source, SourceRun, Variant, VariantSnapshot
-from signals import UNKNOWN_CURRENCY, _rank
+from signals import _rank
 
 CHANGE_DAYS = 7
 SIGNAL_DAYS = 14
 
 now, then = aliased(VariantSnapshot), aliased(VariantSnapshot)
-MARKDOWN = case((now.compare_at_price > now.price, 100.0 - 100.0 * now.price / now.compare_at_price), else_=0)
+MARKDOWN = discount(now)
 
 
 class Period:
@@ -26,12 +28,16 @@ class Period:
 
     def __init__(self, db: Session, sources, days: int = CHANGE_DAYS):
         runs = defaultdict(list)
-        for r in db.execute(select(SourceRun.id, SourceRun.source_id, SourceRun.observed_on)
+        for r in db.execute(select(SourceRun.id, SourceRun.source_id, SourceRun.observed_on, SourceRun.completed_at)
                             .where(SourceRun.source_id.in_(sources), SourceRun.complete)
                             .order_by(SourceRun.observed_on)):
             runs[r.source_id].append(r)
         self.runs = runs
         self.latest = {sid: rows[-1] for sid, rows in runs.items()}
+        cutoff = fresh_since()
+        self.stale = {sid for sid, r in self.latest.items()
+                      if not r.completed_at or as_utc(r.completed_at) < cutoff}
+        self.coverage = {"complete_sources": len(self.latest), "stale_sources": len(self.stale)}
         self.baseline = {}
         for sid, rows in runs.items():
             first = next(r for r in rows if r.observed_on >= rows[-1].observed_on - timedelta(days=days))
@@ -53,15 +59,23 @@ def run_ids(runs: dict) -> list[int]:
 
 def _facts(period: Period, product_ids=None):
     """One row per product. The change compares only variants observed on both days."""
+    # Retain historical rows and raw listing counts when a store falls behind.
+    live = Source.id.not_in(period.stale) if period.stale else True
+    price = case((live, offer_price(now)))
+    paired = and_(live, eligible(now), eligible(then))
     q = (select(Variant.product_id, func.max(now.observed_on).label("observed_on"),
-                func.min(now.price).label("price"), func.max(now.price).label("price_max"),
+                func.min(price).label("price"), func.max(price).label("price_max"),
                 func.count(now.id).label("variants"),
                 func.sum(case((now.available, 1), else_=0)).label("available"),
-                func.max(MARKDOWN).label("discount_pct"),
+                func.max(case((live, MARKDOWN))).label("discount_pct"),
+                # Reconcile the original feed flag separately from eligible discounts.
+                func.max(case((now.compare_at_price > now.price, 1), else_=0)).label("raw_advertised"),
                 func.min(now.feed_position).label("feed_position"),
-                func.sum(case((then.id.is_not(None), now.price))).label("price_now"),
-                func.sum(then.price).label("price_then"))
+                func.sum(case((paired, now.price))).label("price_now"),
+                func.sum(case((paired, then.price))).label("price_then"))
          .select_from(now).join(Variant, Variant.id == now.variant_id)
+         .join(ProductV2, ProductV2.id == Variant.product_id)
+         .join(Source, Source.id == ProductV2.source_id)
          .outerjoin(then, and_(then.variant_id == now.variant_id,
                                then.run_id.in_(run_ids(period.baseline)),
                                then.observed_on < now.observed_on))
@@ -75,6 +89,35 @@ def _facts(period: Period, product_ids=None):
             .group_by(Variant.product_id).subquery())
     return q.join(last, and_(last.c.product_id == Variant.product_id,
                              last.c.observed_on == now.observed_on)).subquery()
+
+
+def offer_details(db: Session, ids, runs) -> dict:
+    """Load price and discount evidence for a page, pinned to the same runs as its rows."""
+    if not ids:
+        return {}
+    offers = defaultdict(list)
+    for v in db.execute(
+        select(Variant.product_id, Variant.id, Variant.size, Variant.color, now.price,
+               now.compare_at_price, MARKDOWN.label("discount"))
+        .select_from(now).join(Variant, Variant.id == now.variant_id)
+        .join(ProductV2, ProductV2.id == Variant.product_id)
+        .join(Source, Source.id == ProductV2.source_id)
+        .where(Variant.product_id.in_(ids), now.run_id.in_(runs), eligible(now))
+        .order_by(now.price, Variant.id)
+    ):
+        offers[v.product_id].append(v)
+    result = {}
+    for pid, variants in offers.items():
+        low, high = variants[0], variants[-1]
+        sale = max(variants, key=lambda v: v.discount if v.discount is not None else -1)
+        result[pid] = {
+            "price": low.price, "price_offer": evidence(low),
+            "discount_pct": percentage(sale.discount),
+            "discount_offer": evidence(sale) if sale.discount else None,
+            # Advisory flags, never removed from the eligible denominator.
+            "review_price": low.price <= 1 or high.price >= low.price * 10 or (sale.discount or 0) >= 90,
+        }
+    return result
 
 
 class Listing:
@@ -106,26 +149,44 @@ class Listing:
         self.by_demand = (func.coalesce(_rank(s.confidence), 3), s.observed_on.desc(),
                           func.coalesce(facts.c.feed_position, 1_000_000), ProductV2.id)
 
-    def cards(self, query=None) -> list[dict]:
-        return [self._card(r) for r in self.db.execute(self.query if query is None else query)]
+    def cards(self, query=None, *, include_evidence=True) -> list[dict]:
+        rows = self.db.execute(self.query if query is None else query).all()
+        ids = [r.ProductV2.id for r in rows if r.price is not None] if include_evidence else []
+        offers = offer_details(self.db, ids, run_ids(self.period.latest))
+        return [self._card(r, offers.get(r.ProductV2.id, {})) for r in rows]
 
-    def _card(self, r) -> dict:
+    def _card(self, r, offers) -> dict:
         p, latest, baseline = r.ProductV2, self.period.latest.get(r.Source.id), self.period.baseline.get(r.Source.id)
-        changed = r.price_then and baseline
+        listed = bool(latest and r.observed_on == latest.observed_on)
+        changed = listed and r.price_then and baseline
+        reason = None
+        if not listed:
+            reason = "No longer listed"
+        elif r.Source.id in self.period.stale:
+            reason = "Stale collection"
+        elif not r.available:
+            reason = "Sold out"
+        elif r.price is None:
+            reason = "Unknown currency" if r.Source.currency not in CURRENCIES else "Invalid price"
+        review = offers.get("review_price", False) or bool(
+            changed and (r.price_now >= 10 * r.price_then or r.price_then >= 10 * r.price_now))
         return {
             "id": p.id, "name": p.title, "brand": p.vendor or "", "source": r.Source.canonical_url,
-            "currency": None if r.Source.currency == UNKNOWN_CURRENCY else r.Source.currency,
+            "currency": r.Source.currency if r.Source.currency in CURRENCIES else None,
             "category": p.normalized_category or "Uncategorized", "subcategory": p.normalized_subcategory,
             "material": p.normalized_material, "color": p.normalized_color, "print": p.normalized_print,
             "image_url": p.image_url or "",
             "published_on": p.published_at and p.published_at.date(), "first_seen_on": p.first_seen_at.date(),
             "price": money(r.price), "price_max": money(r.price_max),
-            "discount_pct": round(float(r.discount_pct or 0), 1),
+            "market": market(r.Source.canonical_url), "exclusion": reason, "review_price": review,
+            "price_offer": offers.get("price_offer"),
+            "discount_offer": offers.get("discount_offer"),
+            "discount_pct": percentage(r.discount_pct),
             "change_pct": round((float(r.price_now) / float(r.price_then) - 1) * 100, 2) if changed else None,
             "change_since": baseline.observed_on if changed else None,
             "variants": r.variants or 0, "available": r.available or 0,
             "observed_on": r.observed_on,
-            "listed": bool(latest and r.observed_on == latest.observed_on),
+            "listed": listed,
             "signal": r.signal_type and {
                 "signal_type": r.signal_type, "confidence": r.confidence, "observed_on": r.signal_on},
         }
@@ -164,15 +225,17 @@ def variants(db: Session, product_id: int) -> list[dict]:
 
 def history(db: Session, product_id: int, since: date | None = None) -> list[dict]:
     """Daily variant snapshots aggregated to the product. Days without a complete run are absent."""
-    q = (select(now.observed_on.label("date"), func.min(now.price).label("price_min"),
-                func.max(now.price).label("price_max"), func.max(MARKDOWN).label("discount_pct"),
+    q = (select(now.observed_on.label("date"), func.min(offer_price(now)).label("price_min"),
+                func.max(offer_price(now)).label("price_max"), func.max(MARKDOWN).label("discount_pct"),
                 func.count(now.id).label("variants"),
                 func.sum(case((now.available, 1), else_=0)).label("available"))
          .select_from(now).join(Variant, Variant.id == now.variant_id)
+         .join(ProductV2, ProductV2.id == Variant.product_id)
+         .join(Source, Source.id == ProductV2.source_id)
          .join(SourceRun, SourceRun.id == now.run_id)
          .where(Variant.product_id == product_id, SourceRun.complete)
          .group_by(now.observed_on).order_by(now.observed_on))
     if since:
         q = q.where(now.observed_on >= since)
     return [{**r, "price_min": money(r["price_min"]), "price_max": money(r["price_max"]),
-             "discount_pct": round(float(r["discount_pct"] or 0), 1)} for r in db.execute(q).mappings()]
+             "discount_pct": percentage(r["discount_pct"])} for r in db.execute(q).mappings()]

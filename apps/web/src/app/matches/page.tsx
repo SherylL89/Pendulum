@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
+import { Advertised, variantLabel } from "@/components/Price";
+import type { ProductT } from "@/lib/api";
 import Swatch from "@/components/Swatch";
 import { formatDate, formatPrice } from "@/lib/signals";
 import { useApi } from "@/lib/useApi";
 
-type Item = {
+type Item = Pick<ProductT, "market" | "price_offer" | "discount_offer" | "discount_pct" | "review_price"> & {
   id: number; name: string; source: string; brand: string | null; image_url: string;
   observed_on: string; price: number; currency: string | null;
 };
@@ -68,7 +70,7 @@ function Picker({ id }: { id: string }) {
           <div className="min-w-0">
             <p className="truncate text-xs opacity-70">{store(item)}</p>
             <p className="font-bold line-clamp-2 break-words">{item.name}</p>
-            <p className="text-xs">{price(item)}</p>
+            <p className="text-xs">{price(item)} {item.review_price && "· Review unusual price"}</p>
           </div>
         </Link>)}
     </div>
@@ -97,7 +99,9 @@ function Product({ item, children }: { item: Item; children: React.ReactNode }) 
     <div className="min-w-0 flex-1 space-y-2 break-words text-sm">
       <p className="text-xs text-ink/65">{store(item)} {item.brand && "· " + item.brand} · {formatDate(item.observed_on)}</p>
       <Link href={"/product/" + item.id} className="block text-lg font-bold leading-tight hover:text-accent">{item.name} ↗</Link>
-      <p className="font-bold">From {price(item)}</p>
+      <p className="font-bold">From {price(item)} {item.price_offer && "· " + variantLabel(item.price_offer)}</p>
+      {item.review_price && <p className="text-amber-800">Review unusual price</p>}
+      {item.price_offer && <p className="text-xs"><Advertised product={item} /></p>}
       {children}
     </div>
   </article>;
@@ -105,7 +109,7 @@ function Product({ item, children }: { item: Item; children: React.ReactNode }) 
 
 function Difference({ base, item }: { base: Item; item: Match }) {
   if (item.delta === null) return <span className="text-ink/65">{!base.currency || !item.currency
-    ? "Currency unknown" : base.currency !== item.currency ? "Different currencies" : "Zero starting price"} · no comparison</span>;
+    ? "Currency unknown" : base.currency !== item.currency ? "Different currencies" : !item.market || !base.market ? "Market unknown" : "Different markets"} · no comparison</span>;
   const amount = Math.abs(item.delta);
   return <span className="font-bold">{base.price === item.price ? "Same starting price" :
     (amount ? amount + "%" : "Under 0.1%") + (item.price > base.price ? " higher" : " lower")}</span>;

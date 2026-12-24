@@ -100,6 +100,8 @@ def test_latest_complete_isolation_and_prices(client, monkeypatch):
         assert client.get(f"/matches/{pid}").json()["product"] is None
     monkeypatch.setattr(matching, "WINDOW", 1)
     path = f"/matches/{anchor}"
+    assert client.get(path).json()["matches"][0]["delta"] is None
+    monkeypatch.setenv("PENDULUM_SOURCE_MARKETS", '{"https://shop.test":"US","https://b.test":"US"}')
     data = client.get(path).json()
     match, = data["matches"]
     assert match["id"] == first == data["next"]
@@ -110,7 +112,11 @@ def test_latest_complete_isolation_and_prices(client, monkeypatch):
         with SessionLocal() as db:
             db.get(Source, b).currency = currency
             db.commit()
-        assert client.get(path).json()["matches"][0]["delta"] is None
+        matches = client.get(path).json()["matches"]
+        if currency == "XXX":
+            assert matches == []
+        else:
+            assert matches[0]["delta"] is None
 
 
 def test_partial_only_and_sparse(client):
@@ -121,3 +127,20 @@ def test_partial_only_and_sparse(client):
     assert [x["id"] for x in client.get("/matches/search").json()["items"]] == [sparse]
     data = client.get(f"/matches/{sparse}").json()
     assert not data["matches"] and "little detail" in data["reason"]
+
+
+def test_offer_required_on_both_sides(client, monkeypatch):
+    anchor, a = observe({"S": ["0@12"], "M": ["1@80"]}, title="Linen midi dress")
+    url = "https://b.test"
+    mixed, b = observe({"S": ["0@12"], "M": ["1@60/80"]}, url=url, title="Black linen midi dress")
+    gone, _ = observe({"S": ["0@12"]}, url=url, title="Blue linen midi dress")
+    invalid, _ = observe({"S": ["1@0/80"]}, url=url, title="Green linen midi dress")
+    watch(client, a, b)
+    for pid in (gone, invalid):
+        assert client.get(f"/matches/{pid}").json()["product"] is None
+    monkeypatch.setenv("PENDULUM_SOURCE_MARKETS", '{"https://shop.test":"US","https://b.test":"CA"}')
+    assert client.get(f"/matches/{anchor}").json()["matches"][0]["delta"] is None
+    monkeypatch.setenv("PENDULUM_SOURCE_MARKETS", '{"https://shop.test":"US","https://b.test":"US"}')
+    match, = client.get(f"/matches/{anchor}").json()["matches"]
+    assert (match["id"], match["price"], match["delta"]) == (mixed, 60, -25)
+    assert match["discount_offer"]["size"] == "M"

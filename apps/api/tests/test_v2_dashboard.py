@@ -1,14 +1,17 @@
 """/dashboard, /products and collections over v2 data. Run as described in test_signals.py."""
 
 import os
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
 
-from db import SessionLocal, engine
-from models import ProductV2
+# Configure the disposable test database before importing db.
 from test_scraper import Store, clean, product, run, schema  # noqa: F401  (fixtures)
 from test_signals import clients, day, no_watchlists, observe, watch  # noqa: F401
+
+from db import SessionLocal, engine
+from models import ProductV2
 
 SOLD_OUT_AND_BACK = {"S": ["1", "0", "1"], "M": ["1", "0", "1"]}
 
@@ -45,8 +48,8 @@ def test_dashboard(shop):
     assert (d["tracking"]["observed_on"], d["tracking"]["since"]) == (str(day(3)), str(day(1)))
     assert [(c["category"], c["count"], c["change"], c["new"]) for c in d["categories"]] == [
         ("Bags", 1, 1, 1), ("Dresses", 1, 0, 0)]
-    # 100 + 100 became 80 + 120: no change overall, so not a mover
-    assert d["movers"] == []
+    # Only S was eligible on both dates.
+    assert [(m["id"], m["change_pct"]) for m in d["movers"]] == [(dress, -20)]
 
 
 def test_movers_compare_only_variants_seen_both_days(clients):
@@ -102,11 +105,11 @@ def test_strongest_demand_first(clients):
 def test_product_detail(shop):
     client, dress, _, _ = shop
     p = get(client, f"/products/{dress}")
-    assert (p["price"], p["price_max"], p["available"], p["variants"], p["currency"]) == (80, 120, 1, 2, "USD")
+    assert (p["price"], p["price_max"], p["available"], p["variants"], p["currency"]) == (80, 80, 1, 2, "USD")
     assert [(v["size"], v["price"], v["compare_at_price"], v["available"], v["listed"]) for v in p["variant_list"]] == [
         ("S", 80, 100, True, True), ("M", 120, None, False, True)]
     assert [(h["date"], h["price_min"], h["price_max"], h["available"], h["discount_pct"]) for h in p["history"]] == [
-        (str(day(1)), 100, 100, 2, 0), (str(day(2)), 100, 100, 1, 0), (str(day(3)), 80, 120, 1, 20)]
+        (str(day(1)), 100, 100, 2, None), (str(day(2)), 100, 100, 1, None), (str(day(3)), 80, 80, 1, 20)]
     assert len(get(client, f"/products/{dress}?date_from={day(3)}")["history"]) == 1
     assert client.get("/products/999999").status_code == 404
 
@@ -156,9 +159,86 @@ def test_collections_compare_and_similar(shop, clients):
 
 def test_collected_feed_reaches_the_dashboard(clients, run):
     client, _ = clients
-    run(Store([product(1), product(2)]))
+    run(Store([product(1), product(2)]), at=datetime.now(timezone.utc))
     with SessionLocal() as db:
         source = db.query(ProductV2.source_id).first()[0]
     watch(client, source)
     p = get(client, "/products")["items"][0]
-    assert (p["name"], p["price"], p["price_max"], p["discount_pct"], p["currency"]) == ("Dress 1", 80, 100, 20, "GBP")
+    assert (p["name"], p["price"], p["price_max"], p["discount_pct"], p["currency"]) == ("Dress 1", 80, 80, 20, "GBP")
+
+
+def test_offer_reconciliation_and_evidence(clients):
+    client, _ = clients
+    nyra, source = observe({str(i): ["0@12/100"] for i in range(6)}, title="DISSH Nyra")
+    zero, _ = observe({"M": ["1@0/120"]}, title="Simple Retro trousers")
+    mixed, _ = observe({"S": ["0@12/120"], "M": ["1@80"], "L": ["1@90/120"]}, title="Mixed")
+    unknown, _ = observe({"One": ["1@75"]}, title="No comparison")
+    watch(client, source)
+    d = get(client, "/dashboard")
+    assert d["stats"]["all_items"] == 4 and d["stats"]["sale_items"] == 1
+    assert d["pricing"] == {"eligible": 2, "missing_compare": 1, "comparable": 0}
+    summary = get(client, "/markdowns")
+    assert (summary["all_listings"], summary["total"], summary["missing_compare"]) == (4, 2, 1)
+    assert summary["raw_advertised"] == 3 and summary["advertised"]["count"] == 1
+    assert summary["advertised"]["penetration_pct"] == 50
+    assert summary["day_one_sale"]["new_products"] == 2
+    assert get(client, "/markdowns/products?missing_compare=true")["items"][0]["id"] == unknown
+    assert get(client, "/markdowns/products?all_listings=true")["total"] == 4
+    assert get(client, "/products?all_listings=true")["total"] == 4
+    assert get(client, "/products")["total"] == 2
+    p, = get(client, "/markdowns/products?only_advertised=true")["items"]
+    assert (p["id"], p["price"], p["price_offer"]["size"]) == (mixed, 80, "M")
+    assert (p["discount_pct"], p["discount_offer"]["size"], p["discount_offer"]["price"]) == (25, "L", 90)
+    for card in get(client, f"/products/compare?ids={nyra},{zero}"):
+        assert card["price"] is None and card["discount_pct"] is None and card["exclusion"]
+    assert get(client, f"/products/{zero}")["variant_list"][0]["price"] == 0
+
+
+def test_ineligible_baseline_and_extreme_prices(clients):
+    client, _ = clients
+    pid, source = observe({"S": ["0@100", "1@1/5000"], "M": ["1@100", "0@12"]})
+    watch(client, source)
+    p = get(client, f"/products/{pid}")
+    assert p["change_pct"] is None and p["review_price"] and p["discount_pct"] < 100
+    assert get(client, "/markdowns")["price_drops"]["comparable"] == 0
+
+
+def test_currency_and_market_partition(clients, monkeypatch):
+    from models import Source
+
+    client, _ = clients
+    _, a = observe({"S": ["1@80"]})
+    _, b = observe({"S": ["1@160"]}, url="https://second.test")
+    _, c = observe({"S": ["1@900"]}, url="https://third.test")
+    _, d = observe({"S": ["1@1/200"]}, url="https://unknown.test")
+    watch(client, a, b, c, d)
+    monkeypatch.setenv("PENDULUM_SOURCE_MARKETS",
+                       '{"https://shop.test":"US","https://second.test":"CA","https://third.test":"CA"}')
+    with SessionLocal() as db:
+        db.get(Source, c).currency = "CAD"
+        db.get(Source, d).currency = "XXX"
+        db.commit()
+    summary = get(client, "/markdowns")
+    assert summary["all_listings"] == 4 and summary["total"] == 3
+    assert summary["advertised"]["count"] == 0 and summary["missing_compare"] == 3
+    for rows in (summary["by_currency"], get(client, "/dashboard/analytics")["price_range"]):
+        assert {(r["scope"], r["currency"], r["median"]) for r in rows} == {
+            ("US", "USD", 80), ("CA", "USD", 160), ("CA", "CAD", 900)}
+
+
+def test_stale_prices_excluded_but_listing_and_history_retained(clients):
+    from models import SourceRun
+    client, _ = clients
+    pid, source = observe({"M": ["1@80/100"]}, title="Black linen dress")
+    watch(client, source)
+    with SessionLocal() as db:
+        run = db.query(SourceRun).filter_by(source_id=source).one()
+        run.completed_at = datetime.now(timezone.utc) - timedelta(hours=27)
+        db.commit()
+    summary = get(client, "/markdowns")
+    assert summary["tracking"]["stale_sources"] == 1
+    assert summary["all_listings"] == summary["raw_advertised"] == 1
+    assert summary["total"] == get(client, "/dashboard")["pricing"]["eligible"] == 0
+    assert get(client, "/matches/search")["items"] == []
+    assert get(client, f"/products/{pid}")["exclusion"] == "Stale collection"
+    assert get(client, f"/products/{pid}")["variant_list"][0]["price"] == 80

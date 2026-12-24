@@ -16,6 +16,7 @@ import {
 } from "recharts";
 import type { ProductT, Tracking } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { Advertised } from "@/components/Price";
 import Swatch from "@/components/Swatch";
 import { formatDate, formatPrice } from "@/lib/signals";
 
@@ -47,6 +48,7 @@ type DayOneSale = {
 };
 
 type CurrencyRow = {
+  scope: string;
   currency: string;
   total: number;
   discounted: number;
@@ -71,6 +73,7 @@ type CategoryRow = {
 };
 
 type StoreRow = {
+  missing_compare: number;
   source_id: number;
   url: string;
   currency: string | null;
@@ -85,7 +88,10 @@ type StoreRow = {
 };
 
 type MarkdownSummary = {
-  tracking: Tracking & { as_of: string | null; since: string | null };
+  missing_compare: number;
+  all_listings: number;
+  raw_advertised: number;
+  tracking: Tracking & { complete_sources: number; stale_sources: number; as_of: string | null; since: string | null };
   lookback_days: number;
   total: number;
   advertised: Advertised;
@@ -246,14 +252,14 @@ function CurrencyPie({ rows }: { rows: CurrencyRow[] }) {
       </div>
       <ul className="flex-1 space-y-2 min-w-0">
         {rows.map((r, i) => (
-          <li key={r.currency} className="text-sm">
+          <li key={r.currency + r.scope} className="text-sm">
             <div className="flex items-center gap-2">
               <span className="h-2.5 w-2.5 rounded-sm shrink-0" style={{ background: PALETTE[i % PALETTE.length] }} />
-              <span className="font-medium">{r.currency}</span>
+              <span className="font-medium break-all">{r.currency} · {r.scope.replace("https://", "")}</span>
               <span className="ml-auto tabular-nums text-ink/60">{r.total}</span>
             </div>
             <div className="ml-5 text-[11px] text-ink/40">
-              {r.discounted_pct}% advertised
+              {r.discounted_pct}% of eligible products advertised
               {r.avg_discount_pct != null ? ` · avg ${r.avg_discount_pct}% off` : ""}
               {r.median != null ? ` · median ${formatPrice(r.median, r.currency)}` : ""}
             </div>
@@ -270,9 +276,9 @@ function PriceDistribution({ rows }: { rows: CurrencyRow[] }) {
   return (
     <ul className="space-y-4">
       {withQuantiles.map((r) => (
-        <li key={r.currency}>
+        <li key={r.currency + r.scope}>
           <div className="flex justify-between text-sm mb-1">
-            <span className="font-medium">{r.currency}</span>
+            <span className="font-medium break-all">{r.currency} · {r.scope.replace("https://", "")}</span>
             <span className="text-ink/40">
               {formatPrice(r.min!, r.currency)} – {formatPrice(r.max!, r.currency)}
             </span>
@@ -316,7 +322,8 @@ function StoreTable({ rows }: { rows: StoreRow[] }) {
         <thead>
           <tr className="text-left text-ink/40 text-xs border-b border-ink/10">
             <th className="pb-2 font-medium">Store</th>
-            <th className="pb-2 font-medium text-right">Products</th>
+            <th className="pb-2 font-medium text-right">Eligible</th>
+            <th className="pb-2 font-medium text-right">Missing comparison</th>
             <th className="pb-2 font-medium text-right">Advertised</th>
             <th className="pb-2 font-medium text-right">Avg off</th>
             <th className="pb-2 font-medium text-right">Actual drops</th>
@@ -331,6 +338,7 @@ function StoreTable({ rows }: { rows: StoreRow[] }) {
                 {r.currency && <div className="text-xs text-ink/40">{r.currency}</div>}
               </td>
               <td className="py-2 text-right tabular-nums">{r.total}</td>
+              <td className="py-2 text-right tabular-nums">{r.missing_compare}</td>
               <td className="py-2 text-right tabular-nums">
                 {r.discounted} <span className="text-ink/40">({r.discounted_pct}%)</span>
               </td>
@@ -340,7 +348,7 @@ function StoreTable({ rows }: { rows: StoreRow[] }) {
               <td className="py-2 text-right tabular-nums">
                 {r.comparable > 0 ? (
                   <>
-                    {r.price_drops}{" "}
+                    {r.price_drops}/{r.comparable}{" "}
                     <span className="text-ink/40">
                       ({r.price_drop_pct != null ? `${r.price_drop_pct}%` : "—"})
                     </span>
@@ -361,7 +369,7 @@ function StoreTable({ rows }: { rows: StoreRow[] }) {
 // ─── product list ────────────────────────────────────────────────────────────
 
 function ProductRow({ p }: { p: ProductT }) {
-  const hasAdv = p.discount_pct > 0;
+  const hasAdv = (p.discount_pct ?? 0) > 0;
   const hasDrop = p.change_pct !== null && p.change_pct < 0;
   return (
     <li className="p-4 flex gap-4 items-start">
@@ -374,18 +382,18 @@ function ProductRow({ p }: { p: ProductT }) {
             </Link>
             <div className="text-sm text-ink/60">
               {[p.brand, p.category].filter(Boolean).join(" · ")}
-              <Link href={`/matches?product_id=${p.id}`} className="ml-2 text-accentDark underline">Find similar styles</Link>
+              {!p.exclusion && <Link href={`/matches?product_id=${p.id}`} className="ml-2 text-accentDark underline">Find similar styles</Link>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
             {p.price != null && (
               <span className="font-semibold tabular-nums">
-                {p.price_max != null && p.price_max > p.price ? "From " : ""}{formatPrice(p.price, p.currency)}
+                {p.price_max != null && p.price_max > p.price ? "From " : ""}{formatPrice(p.price, p.currency)} {p.currency}
               </span>
             )}
             {hasAdv && (
               <span className="chip bg-amber-50 border-amber-200 text-amber-700">
-                Up to {p.discount_pct}% off (advertised)
+                <Advertised product={p} /> (advertised)
               </span>
             )}
             {hasDrop && (
@@ -396,8 +404,10 @@ function ProductRow({ p }: { p: ProductT }) {
             )}
           </div>
         </div>
-        {!hasAdv && !hasDrop && (
-          <div className="text-xs text-ink/30 mt-1">No advertised discount · {p.change_pct == null ? "No comparable price history" : "No observed drop"}</div>
+        {p.review_price && <div className="text-sm text-amber-800">Review unusual price</div>}
+        {p.exclusion && <div className="text-sm">Excluded · {p.exclusion}</div>}
+        {!p.exclusion && !hasAdv && (
+          <div className="text-xs text-ink/60 mt-1"><Advertised product={p} /> {hasDrop ? "" : p.change_pct == null ? "· No comparable price history" : "· No observed drop"}</div>
         )}
       </div>
     </li>
@@ -439,6 +449,7 @@ export default function MarkdownsPage() {
   const [category, setCategory] = useState("");
   const [sourceId, setSourceId] = useState("");
   const [sort, setSort] = useState("discount");
+  const [scope, setScope] = useState("eligible");
   const [onlyAdv, setOnlyAdv] = useState(false);
   const [onlyDrops, setOnlyDrops] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -467,6 +478,7 @@ export default function MarkdownsPage() {
   });
   if (category) prodQ.set("category", category);
   if (sourceId) prodQ.set("source_id", sourceId);
+  if (scope !== "eligible") prodQ.set(scope, "true");
   if (onlyAdv) prodQ.set("only_advertised", "true");
   if (onlyDrops) prodQ.set("only_drops", "true");
   const { data: products, failed: productsFailed } = useApi<ProductList>(`/markdowns/products?${prodQ}`);
@@ -474,11 +486,12 @@ export default function MarkdownsPage() {
   const resetFilters = () => {
     setCategory("");
     setSourceId("");
+    setScope("eligible");
     setOnlyAdv(false);
     setOnlyDrops(false);
     setOffset(0);
   };
-  const hasFilters = !!(category || sourceId || onlyAdv || onlyDrops);
+  const hasFilters = !!(scope !== "eligible" || category || sourceId || onlyAdv || onlyDrops);
 
   const setDaysAndReset = (d: number) => {
     setDays(d);
@@ -500,7 +513,7 @@ export default function MarkdownsPage() {
           <p className="mt-1 text-xs text-ink/40">
             Latest collection {formatDate(d.tracking.as_of)}
             {d.tracking.since ? ` · earliest baseline ${formatDate(d.tracking.since)}` : ""}
-            {" · "}{d.tracking.sources} source{d.tracking.sources !== 1 ? "s" : ""}
+            {" · "}{d.tracking.complete_sources} of {d.tracking.sources} stores with complete data · {d.tracking.stale_sources} stale
           </p>
         )}
       </header>
@@ -531,7 +544,7 @@ export default function MarkdownsPage() {
         </div>
       )}
 
-      {d && d.total === 0 && d.tracking.sources > 0 && (
+      {d && d.all_listings === 0 && d.tracking.sources > 0 && (
         <div className="card p-8 text-sm">
           {category || sourceId ? (
             <p>No products match these filters. <button className="underline" onClick={resetFilters}>Clear filters</button></p>
@@ -539,19 +552,29 @@ export default function MarkdownsPage() {
         </div>
       )}
 
-      {d && d.total > 0 && (
+      {d && d.all_listings > 0 && (
+        <div className="text-sm text-ink/70">
+          {d.total} eligible of {d.all_listings} listings · {d.missing_compare} eligible products lack a comparison price.
+          {" "}{d.all_listings - d.total} excluded for unavailable stock, invalid prices, unknown currency or data older than 26 hours.
+          {" "}Use All listings below to inspect exclusions.
+          <p className="mt-1">The raw feed shows a higher comparison price on {d.raw_advertised} listings.
+            {" "}{d.raw_advertised - d.advertised.count} have no eligible discount.</p>
+        </div>
+      )}
+
+      {d && d.all_listings > 0 && (
         <>
           {/* KPI strip */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Stat
-              label="Products tracked"
+              label="Eligible products"
               value={d.total}
               sub="Latest complete run per store"
             />
             <Stat
               label="Advertised discounts"
-              value={`${d.advertised.penetration_pct}%`}
-              sub={`${d.advertised.count} products${d.advertised.avg_discount_pct != null ? ` · avg ${d.advertised.avg_discount_pct}% off` : ""}`}
+              value={d.total ? `${d.advertised.penetration_pct}%` : "—"}
+              sub={`${d.advertised.count} of ${d.total} eligible${d.advertised.avg_discount_pct != null ? ` · avg ${d.advertised.avg_discount_pct}% off` : ""}`}
               highlight
             />
             <Stat
@@ -560,16 +583,16 @@ export default function MarkdownsPage() {
               sub={
                 d.price_drops.comparable > 0
                   ? `${d.price_drops.count} of ${d.price_drops.comparable} comparable${d.price_drops.avg_drop_pct != null ? ` · avg ${d.price_drops.avg_drop_pct}%` : ""}`
-                  : "Requires two complete runs"
+                  : "Needs eligible variants on two dates"
               }
             />
             <Stat
-              label="Day-one on sale"
+              label="Discounted when first observed"
               value={d.day_one_sale.new_products > 0 ? `${d.day_one_sale.penetration_pct}%` : "—"}
               sub={
                 d.day_one_sale.new_products > 0
-                  ? `${d.day_one_sale.with_discount} of ${d.day_one_sale.new_products} new products`
-                  : "No new products in window"
+                  ? `${d.day_one_sale.with_discount} of ${d.day_one_sale.new_products} eligible first observations`
+                  : "No eligible first observations"
               }
             />
           </div>
@@ -578,31 +601,31 @@ export default function MarkdownsPage() {
           <div className="card p-4 space-y-1 text-xs text-ink/50">
             <p><span className="font-medium text-amber-600">Advertised:</span> {d.advertised.note}</p>
             <p><span className="font-medium text-blue-600">Price drops:</span> {d.price_drops.note}</p>
-            <p><span className="font-medium text-ink/70">Day-one:</span> {d.day_one_sale.note}</p>
+            <p>{d.day_one_sale.note}</p>
           </div>
 
           {/* Charts row 1 */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card title="Advertised Discount Depth" hint="Products by markdown tier">
+            <Card title="Advertised Discount Depth" hint="Eligible products by discount tier">
               <TierChart rows={d.advertised.by_tier} />
             </Card>
-            <Card title="Price Distribution by Currency" hint="Median line · IQR shaded">
+            <Card title="Prices by currency and market or store" hint="Median line · IQR shaded">
               <PriceDistribution rows={d.by_currency} />
             </Card>
           </div>
 
           {/* Charts row 2 */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card title="By Category" hint="% products with advertised discount">
+            <Card title="By Category" hint="Share of eligible products with advertised discounts">
               <CategoryBars rows={d.by_category} />
             </Card>
-            <Card title="Currency Split">
+            <Card title="Eligible products by currency and market or store">
               <CurrencyPie rows={d.by_currency} />
             </Card>
           </div>
 
           {/* Store breakdown */}
-          <Card title="By Store" hint="Actual price drops require a baseline run within the lookback window">
+          <Card title="By Store" hint="Advertised share uses eligible products. Observed drops use products comparable across two dates.">
             <StoreTable rows={d.by_store} />
           </Card>
 
@@ -640,9 +663,16 @@ export default function MarkdownsPage() {
                   }))}
                   onChange={(v) => { setSourceId(v); setOffset(0); }}
                 />
+                <select className="border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white" aria-label="Listing scope" value={scope}
+                  onChange={e => { setScope(e.target.value); setOnlyAdv(false); setOnlyDrops(false); setOffset(0); }}>
+                  <option value="eligible">Eligible products</option>
+                  <option value="missing_compare">Missing comparison price</option>
+                  <option value="all_listings">All listings</option>
+                </select>
                 <label className="flex items-center gap-1.5 text-sm cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={scope === "missing_compare"}
                     checked={onlyAdv}
                     onChange={(e) => { setOnlyAdv(e.target.checked); setOffset(0); }}
                     className="accent-ink"
@@ -666,6 +696,7 @@ export default function MarkdownsPage() {
               </div>
             </div>
 
+            {products && <p className="text-sm text-ink/60">{products.total} matching listings</p>}
             {productsFailed && <p role="alert" className="text-sm">Unable to load products.</p>}
             {!products && !productsFailed && (
               <div className="card p-5 animate-pulse h-24" />

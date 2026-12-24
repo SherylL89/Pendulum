@@ -12,7 +12,7 @@ const RANGES = [
 ];
 
 export type Day = {
-  date: string; price_min: number; price_max: number; discount_pct: number; variants: number; available: number;
+  date: string; price_min: number | null; price_max: number | null; discount_pct: number | null; variants: number; available: number;
 };
 
 /** Counted back from the last observation, so a product that left the feed still shows its history. */
@@ -22,7 +22,7 @@ export default function PriceChart({ history: full, currency }: { history: Day[]
 
   const last = Date.parse(full[full.length - 1].date);
   const history = full.filter((h) => last - Date.parse(h.date) < days * 86400000);
-  const range = history.some((h) => h.price_max > h.price_min);
+  const range = history.some((h) => h.price_max != null && h.price_min != null && h.price_max > h.price_min);
   return (
     <div>
       <div className="flex gap-1 mb-3">

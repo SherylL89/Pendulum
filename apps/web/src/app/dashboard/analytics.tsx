@@ -27,7 +27,7 @@ const hexFor = (name: string) =>
   "#cbd5e1";
 
 type Share = { name: string; count: number; pct: number; change?: number | null };
-type Box = { brand: string; currency: string | null; count: number; min: number; q1: number; median: number; q3: number; max: number };
+type Box = { scope: string; brand: string; currency: string | null; count: number; min: number; q1: number; median: number; q3: number; max: number };
 type Analytics = {
   total: number; assortment: Share[]; colors: Share[]; sizes: Share[]; materials: Share[];
   styles: Share[]; prints: Share[]; price_range: Box[]; promotion: { tier: string; count: number; pct: number }[];
@@ -76,7 +76,7 @@ export default function DashboardAnalytics({ category }: { category?: string }) 
         <Card title="Price Range" hint="Price distribution by brand">
           <BoxPlot rows={d.price_range} />
         </Card>
-        <Card title="Promotion" hint="Discount depth across the catalog">
+        <Card title="Promotion" hint="Advertised discounts as a share of eligible products">
           <Promotion rows={d.promotion} />
         </Card>
       </div>
@@ -269,10 +269,13 @@ function SharePie({ rows }: { rows: Share[] }) {
 function BoxPlot({ rows }: { rows: Box[] }) {
   if (!rows.length) return <NoData />;
   // Prices in different currencies cannot share a scale.
-  const currencies = Array.from(new Set(rows.map((r) => r.currency)));
+  const groups = new Map(rows.map(r => [r.currency + "/" + r.scope, r]));
   return (
     <div className="space-y-6">
-      {currencies.map((c) => <BoxScale key={c} rows={rows.filter((r) => r.currency === c)} currency={c} />)}
+      {Array.from(groups, ([key, group]) => <div key={key}>
+        <p className="mb-2 text-xs">{group.currency} · {group.scope.replace("https://", "")}</p>
+        <BoxScale rows={rows.filter(r => r.currency === group.currency && r.scope === group.scope)} currency={group.currency} />
+      </div>)}
     </div>
   );
 }
