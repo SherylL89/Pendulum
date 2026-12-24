@@ -1,6 +1,6 @@
 # Pendulum Architecture
 
-Updated for Builds 4, 5, 6A, 7A and 9A · December 2026
+Updated for Builds 4, 5, 6A, 7A, 8A and 9A · December 2026
 
 ---
 
@@ -267,6 +267,8 @@ The Markdowns page uses `/attribute-markdowns` and its product drilldown to clas
 The signed-in web app processes [retailer feeds](retailer-feeds.md) and [review sentiment](sentiment.md) in browser memory. Neither preview publishes imported rows to the catalog. Supplier rights and merchant authorization require independent verification.
 
 The [forecast sandbox](forecast.md) runs entirely on synthetic data. Changing promotion or receipt assumptions recalculates a scenario in the browser. No live sales data, inventory updates or purchase orders are involved.
+
+The [seasonality preview](seasonality.md) compares separate year-over-year changes for an apparel index and a fictional dress panel. Browser-local imports replace only the index. The release cutoff excludes later revisions using the supplied publication dates. Source authenticity and missing revisions remain unverified.
 
 ## Decision log
 

@@ -20,6 +20,7 @@ const NAV = [
   { href: "/feeds", label: "Retailer feeds" },
   { href: "/sentiment", label: "Review sentiment" },
   { href: "/forecast", label: "Forecast demo" },
+  { href: "/seasonality", label: "Seasonality" },
   { href: "/collections", label: "Collection" },
   { href: "/newsletters", label: "Newsletters", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
