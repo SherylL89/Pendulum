@@ -387,3 +387,15 @@ def test_discovery_and_admin_routes(run, monkeypatch, capsys):
     assert cli.main(["probe-candidates"]) == 0
     assert calls == ["shop.test", "https://other.com", "https://realbrand.com"]
     assert all(c.status == "trackable" for c in rows(DiscoveryCandidate))
+
+
+def test_complete_same_day_refresh_preserves_previous_day(run):
+    run(Store([product(1)]))
+    first = {(s.variant_id, s.price, s.run_id) for s in rows(VariantSnapshot)}
+    tomorrow = DAY1 + timedelta(days=1)
+    run(Store([product(1), product(2)]), at=tomorrow)
+    run(Store([product(2)]), at=tomorrow + timedelta(minutes=1))
+    snapshots = rows(VariantSnapshot)
+    assert len(rows(SourceRun)) == 2
+    assert {(s.variant_id, s.price, s.run_id) for s in snapshots if s.observed_on == DAY1.date()} == first
+    assert len([s for s in snapshots if s.observed_on == tomorrow.date()]) == 2

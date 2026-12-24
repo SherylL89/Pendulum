@@ -290,3 +290,11 @@ Watchlists shows the last successful collection separately from the latest attem
 Dashboard uses the selected period from `/dashboard?days=…`. The API ranks up to eight changes by absolute magnitude. Show the signed change and its baseline date. A listing's starting price can refer to a different variant, so reconstructing a prior price from that amount and a rounded percentage is unreliable. Advertised discounts require at least one eligible comparison price. A null new-item count means the baseline is missing.
 
 Refresh progress remains mounted during period changes and data reloads. The dashboard directs incomplete runs to Watchlists. Build 10 used a synthetic local API and browser checks at 320, 390, 768 and 1280 pixels, with simulated refresh responses for partial completion and single-store retry.
+
+### Assortment loading and cache
+
+On first open the browser requests both the optional `/assortment/summary` and the complete report. The summary counts distinct products, known categories and variants on the latest shared snapshot date. Color counts depend on classification and wait for detail. The full report takes precedence, even if the summary arrives late or fails.
+
+The API checks tenant access, selected sources, complete run IDs and timestamps, market, freshness, lookback and product metadata aggregates on each request. A new complete collection or same-day replacement changes the cache key. Filters and pagination reuse the underlying classified rows. Each API process keeps up to 24 entries with a combined budget of 26,000 style/color units. Larger catalogs still compute without retention. Eviction and process restarts affect speed only. Manual edits that leave all version fields unchanged require a process restart or a fresh collection for immediate visibility.
+
+The collector retains one successful snapshot per store per UTC date. A complete rerun replaces only the same date. A worse retry preserves the existing complete run. The Assortment view reads up to 90 days of sightings and 28 additional days for baseline checks.

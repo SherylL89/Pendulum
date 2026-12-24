@@ -148,3 +148,56 @@ def test_market_filter_selects_own_dates_and_first_cut(client):
     assert report(client, scope="CA · USD")["as_of"] == day(2).isoformat()
     t = report(client)["items"][0]["timing"]
     assert t["days"] == 2 and t["before"] == 100 and t["after"] == 90
+
+
+def test_summary_and_cached_filter_refresh(client, monkeypatch):
+    from datetime import timedelta
+    from models import ProductV2
+    assortment._cache.clear()
+    _, sid = observe({"S": "11", "M": "01"}, title="Original")
+    _, other = observe({"S": "11"}, url="https://other.test", title="Private")
+    watch(client, sid)
+    calls = []
+    original = assortment._catalog
+
+    def traced(*args):
+        calls.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(assortment, "_catalog", traced)
+    counts = client.get("/assortment/summary").json()
+    assert not calls
+    full = report(client)
+    assert counts["stores"] == counts["watched"] == counts["styles"] == 1
+    assert counts["variants"] == full["metrics"]["variants"] == 2
+    assert counts["categories"] == full["metrics"]["categories"]
+    assert counts["as_of"] == full["as_of"]
+    assert report(client, dimension="brand", offset=1)["items"] == []
+    assert report(client, category="Unmatched")["total"] == 0
+    assert len(calls) == 1
+    with SessionLocal() as db:
+        run = db.query(SourceRun).filter_by(source_id=sid, observed_on=day(2)).one()
+        run.completed_at += timedelta(seconds=1)
+        db.query(ProductV2).filter_by(source_id=sid).update({"title": "Updated"})
+        db.commit()
+    assert report(client)["items"][0]["title"] == "Updated"
+    assert len(calls) == 2
+    watch(client, other)
+    assert client.get("/assortment/summary").json()["styles"] == 2
+    assert report(client)["total"] == 2
+    assert report(client, source_id=sid)["total"] == 1
+
+
+def test_summary_empty_partial_and_enrichment(client):
+    from models import ProductV2
+    assert client.get("/assortment/summary").json()["watched"] == 0
+    _, sid = observe({"S": "11"}, category=None, partial=(2,))
+    watch(client, sid)
+    counts = client.get("/assortment/summary").json()
+    assert counts["as_of"] == day(1).isoformat()
+    assert counts["categories"] == report(client)["metrics"]["categories"] == 0
+    with SessionLocal() as db:
+        db.query(ProductV2).filter_by(source_id=sid).update({"normalized_category": "Dresses", "enrichment_version": 1})
+        db.commit()
+    assert client.get("/assortment/summary").json()["categories"] == 1
+    assert report(client)["metrics"]["categories"] == 1

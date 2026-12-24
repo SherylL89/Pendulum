@@ -11,6 +11,9 @@ type Metrics = {
   median_cut: number | null; censored: number; discounted: number; unknown: number;
   unmeasured: number; held: number; assessed: number;
 };
+type Summary = Pick<Metrics, "styles" | "categories" | "variants"> & {
+  as_of: string | null; stores: number; watched: number;
+};
 type Range = { min: number; q1: number; median: number; q3: number; max: number };
 type Store = {
   id: number; url: string; latest: string | null; scope: string | null; stale: boolean;
@@ -88,11 +91,28 @@ function Evidence({ row, store }: { row: Style; store: Store }) {
   </li>;
 }
 
+function Totals({ counts }: { counts?: Summary | Metrics }) {
+  const values = [
+    ["Styles", counts?.styles], ["Known categories", counts?.categories],
+    ["Style colors", counts && "colors" in counts ? counts.colors : undefined],
+    ["Variants", counts?.variants],
+  ] as const;
+  return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    {values.map(([label, n]) => <div key={label} className="card min-w-0 p-4">
+      <p className={hint}>{label}</p>
+      {n === undefined
+        ? <div className="mt-2 h-6 w-3/4 rounded bg-ink/10 motion-safe:animate-pulse"><span className="sr-only">Loading</span></div>
+        : <p className="font-display text-xl sm:text-3xl font-bold break-words">{n.toLocaleString()}</p>}
+    </div>)}
+  </div>;
+}
+
 export default function Assortment() {
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [ids, setIds] = useState<number[]>([]);
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Report>();
+  const [summary, setSummary] = useState<Summary>();
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -102,10 +122,18 @@ export default function Assortment() {
   const params = new URLSearchParams({ ...filters, offset: String(offset) });
   ids.forEach(id => params.append("source_id", String(id)));
   const path = "/assortment?" + params.toString();
+
   useEffect(() => {
     const c = new AbortController();
     setLoading(true);
     setFailed(false);
+    if (path === "/assortment?offset=0") {
+      setSummary(undefined);
+      // The summary is optional. Older APIs and slow responses must never block detail.
+      api<Summary>("/assortment/summary", { signal: c.signal })
+        .then(result => { if (!c.signal.aborted) setSummary(result); })
+        .catch(() => {});
+    }
     api<Report>(path, { signal: c.signal })
       .then(result => { if (!c.signal.aborted) setData(result); })
       .catch(() => { if (!c.signal.aborted) setFailed(true); })
@@ -137,7 +165,21 @@ export default function Assortment() {
       <Link href="/markdowns" className="btn">Markdown attributes →</Link>
     </header>
     {failed && <p role="alert">Unable to load assortment. <button className="underline" onClick={() => setRevision(n => n + 1)}>Retry</button></p>}
-    {loading && <p role="status" className={hint}>Updating assortment…</p>}
+    {loading && <p role="status" className={hint}>{data ? "Updating assortment…" :
+      summary?.as_of ? `Snapshot · ${summary.as_of} UTC · ${summary.stores} of ${summary.watched} stores. Loading colors, history and style evidence…` :
+      "Loading the latest complete store collections…"}</p>}
+    {!data && loading && <>
+      <Totals counts={summary} />
+      <div aria-hidden="true" className="card p-5 space-y-5 motion-safe:animate-pulse">
+        <div className="h-6 w-40 bg-ink/10 rounded" />
+        {[0, 1, 2, 3].map(i => <div key={i} className="flex justify-between gap-4">
+          <div className="h-4 w-1/3 rounded bg-ink/10" />
+          <div className="h-4 w-1/2 rounded bg-ink/5" />
+        </div>)}
+      </div>
+    </>}
+    {!data && failed && summary?.as_of && <p className={hint}>Snapshot · {summary.as_of} UTC · {summary.styles.toLocaleString()} styles across {summary.stores} stores. Detailed analysis unavailable.</p>}
+    {data?.as_of && m && !failed && <div aria-busy={loading} className={loading ? "opacity-50" : ""}><Totals counts={m} /></div>}
     {data && !data.stores.length && <p className="card p-5">Add stores to an active <Link className="underline" href="/watchlists">watchlist</Link> to compare ranges.</p>}
     {data && !!data.stores.length && <>
       <section className="card p-5 space-y-4">
@@ -172,10 +214,6 @@ export default function Assortment() {
     </>}
     {data?.as_of && m && !failed && <div aria-busy={loading} className={loading ? "space-y-6 opacity-50" : "space-y-6"}>
       {!m.styles && <p role="status">No current styles match. Adjust the filters or check missing styles below.</p>}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[["Styles", m.styles], ["Known categories", m.categories], ["Style colors", m.colors], ["Variants", m.variants]].map(([label, n]) =>
-          <div key={label} className="card p-4"><p className={hint}>{label}</p><p className="font-display text-3xl font-bold">{n.toLocaleString()}</p></div>)}
-      </div>
       <section className="card p-5 space-y-3">
         <h2 className={title}>Store comparison</h2>
         <p className={hint}>One style per source product ID, including unavailable listings. Colors count once per style across sizes. Depth counts listed variants, regardless of stock.</p>

@@ -1,8 +1,9 @@
 """Assortment on a common UTC date, with bounded complete-run evidence."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, OrderedDict
 from datetime import date, timedelta
 from itertools import groupby
 from statistics import median
+from threading import Lock
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -47,21 +48,33 @@ def _coverage(db, tenant_id, selected, days, requested_scope):
               and (not requested_scope or requested_scope == s["scope"])]
     end = max((s["latest"] for s in chosen), default=None)
     if not end:
-        return stores, None, None, {}
+        return stores, None, None, {}, (tenant_id, None)
     included = [s["id"] for s in chosen if s["latest"] == end]
     dates = {sid: {} for sid in included}
-    for sid, day, rid in db.execute(
-        select(Run.source_id, Run.observed_on, Run.id).where(
+    versions = []
+    for sid, day, rid, completed, count in db.execute(
+        select(Run.source_id, Run.observed_on, Run.id, Run.completed_at, Run.items_found).where(
             Run.source_id.in_(included), Run.complete, Run.status == "success",
             Run.observed_on.between(end - (HISTORY + BASELINE - 1) * DAY, end))
     ):
         dates[sid][day] = rid
+        versions.append((sid, day, rid, completed, count))
     # Prefer the largest matched panel, then the longest span inside the window.
     counts = Counter(d for runs in dates.values() for d in runs if end - days * DAY <= d < end)
     start = min(counts, key=lambda d: (-counts[d], d), default=None)
     for sid, runs in dates.items():
         stores[sid].update(complete_days=len(runs), matched=start in runs, included=True)
-    return stores, end, start, dates
+    panel = tuple((sid, stores[sid]["url"], stores[sid]["scope"], stores[sid]["stale"])
+                  for sid in included)
+    # Categorization commits after the run. A request during that gap must
+    # not freeze the unclassified view for the rest of the day.
+    metadata = tuple(tuple(row) for row in db.execute(
+        select(Product.source_id, func.max(Product.last_seen_at),
+               func.count(Product.normalized_category), func.sum(Product.enrichment_version))
+        .where(Product.source_id.in_(included)).group_by(Product.source_id).order_by(Product.source_id)
+    ))
+    version = (db.get_bind(), tenant_id, days, panel, tuple(sorted(versions)), metadata)
+    return stores, end, start, dates, version
 
 
 def _observations(run_ids, source_ids, *columns):
@@ -285,6 +298,53 @@ def _metrics(rows):
                 held=held, assessed=held + sum(d <= 7 for d in cuts))
 
 
+# Cache only detached values. Every request rechecks the authenticated tenant's
+# active stores and complete runs, including same-day replacements and freshness.
+_cache = OrderedDict()
+_guard = Lock()
+_builds = {kind: [Lock() for _ in range(16)] for kind in ("catalog", "summary")}
+_MAX_ROWS = 26000
+
+
+def _cached(key, build, cost):
+    # Serialize identical cold requests without holding the cache lock during SQL.
+    locks = _builds[key[0]]
+    with locks[hash(key) % len(locks)]:
+        with _guard:
+            if key in _cache:
+                _cache.move_to_end(key)
+                return _cache[key][0]
+        result = build()
+        weight = cost(result)
+        if weight <= _MAX_ROWS:
+            with _guard:
+                while _cache and (len(_cache) >= 24 or
+                                  sum(w for _, w in _cache.values()) + weight > _MAX_ROWS):
+                    _cache.popitem(last=False)
+                _cache[key] = result, weight
+        return result
+
+
+@router.get("/summary")
+def summary(tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db)):
+    """Initial unfiltered totals without color classification or historical windows."""
+    stores, end, _, dates, version = _coverage(db, tenant_id, None, 28, None)
+
+    def counts():
+        if not dates:
+            return 0, 0, 0
+        runs = [history[end] for history in dates.values()]
+        query = _observations(
+            runs, list(dates), func.count(Variant.product_id.distinct()), func.count(),
+            func.count(func.nullif(func.nullif(Product.normalized_category, ""), UNKNOWN).distinct()),
+        )
+        return tuple(db.execute(query).one())
+
+    styles, variants, categories = _cached(("summary", version), counts, lambda _: 1)
+    return dict(as_of=end, stores=len(dates), watched=len(stores), styles=styles,
+                variants=variants, categories=categories)
+
+
 @router.get("")
 def assortment(
     tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db),
@@ -296,7 +356,7 @@ def assortment(
     scope: str | None = None, status: str | None = None, timing: str | None = None,
     offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
-    stores, end, start, dates = _coverage(db, tenant_id, source_id, days, scope)
+    stores, end, start, dates, version = _coverage(db, tenant_id, source_id, days, scope)
     selected = list(dates)
     matched = {sid for sid in selected if stores[sid]["matched"]}
     filters = dict(category=category, subcategory=subcategory, brand=brand, material=material,
@@ -307,7 +367,12 @@ def assortment(
     store_rows = defaultdict(list)
     prices = defaultdict(list)
     if selected:
-        for row in _catalog(db, stores, dates, start, end, days):
+        rows = _cached(
+            ("catalog", version),
+            lambda: tuple(_catalog(db, stores, dates, start, end, days)),
+            lambda rows: sum(max(1, len(r["color_history"])) for r in rows),
+        )
+        for row in rows:
             for key in DIMENSIONS:
                 options[key].update(_values(row, key))
                 if row["prior"]:
