@@ -1,7 +1,8 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { api, json, request } from "@/lib/api";
+import UpgradePrompt from "@/components/UpgradePrompt";
+import { api, json, PlanLimitError, request } from "@/lib/api";
 import { useCurrentUser } from "@/lib/auth";
 import { formatDate } from "@/lib/signals";
 import { useApi } from "@/lib/useApi";
@@ -80,18 +81,21 @@ function WatchlistCard({ list, canEdit, onChange }: {
   const [checking, setChecking] = useState(false);
   const [removing, setRemoving] = useState<number>();
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
+  const [limit, setLimit] = useState("");
 
   async function add(event: FormEvent) {
     event.preventDefault();
     setChecking(true);
     setResult(undefined);
+    setLimit("");
     try {
       const source = await api<Source>(`/watchlists/${list.id}/sources`, json({ url: url.trim() }));
       onChange((sources) => [...sources, source].sort((a, b) => a.url.localeCompare(b.url)));
       setUrl("");
       setResult({ ok: true, text: `${storeName(source.url)} is trackable and was added.` });
     } catch (err) {
-      setResult({ ok: false, text: message(err) });
+      if (err instanceof PlanLimitError) setLimit(err.message);
+      else setResult({ ok: false, text: message(err) });
     } finally {
       setChecking(false);
     }
@@ -101,6 +105,7 @@ function WatchlistCard({ list, canEdit, onChange }: {
     if (!confirm(`Stop tracking ${storeName(source.url)} in “${list.name}”?`)) return;
     setRemoving(source.id);
     setResult(undefined);
+    setLimit("");
     try {
       await request(`/watchlists/${list.id}/sources/${source.id}`, { method: "DELETE" });
       onChange((sources) => sources.filter((s) => s.id !== source.id));
@@ -143,6 +148,7 @@ function WatchlistCard({ list, canEdit, onChange }: {
           <button disabled={checking} className="btn-accent !py-3 disabled:opacity-50">
             {checking ? "Checking store…" : "Check and add"}
           </button>
+          {limit && <div className="w-full"><UpgradePrompt message={limit} /></div>}
           <p role="status" className={`w-full text-sm empty:hidden ${result?.ok ? "text-emerald-700" : "text-red-700"}`}>
             {result && (result.ok ? result.text : `Not added: ${result.text}`)}
           </p>

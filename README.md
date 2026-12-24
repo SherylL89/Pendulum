@@ -37,7 +37,8 @@ npm run dev               # http://localhost:3000
 Replace `brand.com` with a Shopify store whose `/products.json` is public and that you are allowed
 to collect. Then open http://localhost:3000/register, create an account and enter the same store
 in the Competitors step. Setup only accepts registered stores. To add any other Shopify store, use
-the Watchlists page: it checks the store and the next collection picks it up.
+the Watchlists page: it checks the store and the next collection picks it up. The Free plan covers
+three stores and two people, see [Plans and billing](#plans-and-billing).
 
 The dashboard shows only collected data, so it starts with one day. Price changes, availability
 changes and demand signals need at least two daily runs.
@@ -52,6 +53,18 @@ docker compose exec api python -m cli collect
 
 The API container applies migrations on start. Then register as above.
 
+### Optional setup
+
+- **Operator access:** register, look up your tenant with `SELECT tenant_id FROM users WHERE email = '<you>'`,
+  and set `OPERATOR_TENANT_ID` to it.
+- **Team invites:** set `SMTP_HOST`, `FROM_EMAIL` and `PUBLIC_WEB_URL`. Without them people are added, but
+  get no link to choose a password.
+- **Paid plans:** see [Plans and billing](#plans-and-billing). Everyone stays on Free without Stripe.
+- **Your own sales:** see [Shopify store connection](#shopify-store-connection).
+- **Finding more stores:** see [Shopify discovery](#shopify-discovery).
+
+Restart the API after changing its environment.
+
 ## Environment variables
 
 The API and CLI read the process environment. Only Docker Compose loads `.env`.
@@ -64,7 +77,7 @@ The API and CLI read the process environment. Only Docker Compose loads `.env`.
 | `NEXT_PUBLIC_API_URL` | Production | API address for the web app, read at build time. Defaults to `http://localhost:8000` |
 | `SCRAPE_SOURCES` | Collection | JSON list of Shopify feeds to collect |
 | `ANTHROPIC_API_KEY` | Optional | Claude features. Without it, products are normalized by keyword rules |
-| `OPERATOR_TENANT_ID` | Operators | Tenant whose admins may use `/admin/*`, `/health/db` and `/health/freshness`. Unset, nobody can |
+| `OPERATOR_TENANT_ID` | Operators | Tenant whose admins may use `/admin/*`, `/discovery/*`, `/sources/health`, `/health/db` and `/health/freshness`. Unset, nobody can |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_WEB_URL` | Team invites | Email delivery and the web address its links open |
 | `SMTP_HOST`, `FROM_EMAIL`, `PUBLIC_API_URL` | Digests only | Email delivery, see [Daily and weekly digests](#daily-and-weekly-digests) |
 | `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `ENCRYPTION_KEY`, `PUBLIC_API_URL` | Own store only | Shopify installation and sales sync, see [Shopify store connection](#shopify-store-connection) |
@@ -114,10 +127,9 @@ secret invalidates all sessions.
    unchanged into subsequent requests. The bearer JWT expires after seven days.
    Both endpoints return only the profile in JSON. Use HTTPS and redact authorization headers.
 3. GET `/auth/me` to check the current profile. Only signup, login, accepting an invite, digest opt-out,
-   the signed Stripe webhook, GET `/health`,
-   `/docs` and `/openapi.json` are public. Viewers can read, members can also write,
-   admins also change roles and remove people. `/admin/*` changes shared market data, so it
-   also requires the admin's tenant to be `OPERATOR_TENANT_ID`. Role changes apply on the next request.
+   the signed Stripe webhook, the signed Shopify callback, GET `/health`, `/docs` and `/openapi.json` are public. Viewers can read, members can also write,
+   admins also change roles and remove people. `/admin/*` and `/discovery/*` change shared market data, so they
+   also require the admin's tenant to be `OPERATOR_TENANT_ID`. Role changes apply on the next request.
 
 Run `alembic upgrade head` as the schema owner before deploying. Legacy private rows
 belong to tenant 1. `POST /newsletters/poll` works only for the tenant in
@@ -148,7 +160,8 @@ Their old contents are kept in `collections.v1_product_ids`.
 After `alembic upgrade head`, signed-in members and admins can send
 `{"url":"https://shop.example"}` to `POST /sources/validate`. The probe checks a public HTTPS
 store's robots rules, product feed and optional metadata within ten seconds. Missing metadata
-fields are null. Validation leaves the source registry and watchlists unchanged.
+fields are null. Validation leaves the source registry and watchlists unchanged. The Watchlists page
+runs the same check before adding a store.
 
 Collection records candidates when a feed contains at least two distinct vendors.
 Run these commands weekly in order from `apps/api` with the collector's database environment.
@@ -158,12 +171,12 @@ Both print JSON and can run again without duplicating candidates.
 - `python -m cli probe-candidates` checks pending vendors at a guessed domain such as
   `realbrand.com` for Real Brand. Verify ownership before adding a matching shop.
 
-Admins can review `GET /discovery/candidates` and retry `POST /discovery/candidates/{id}/probe`
+Operators can review `GET /discovery/candidates` and retry `POST /discovery/candidates/{id}/probe`
 with an optional `{"url":"https://known-store.example"}`. A missing or mismatched shop name on
 a guessed domain, or an inconclusive request, leaves the candidate at `probed` for review.
 Discovery never adds guessed domains to `SCRAPE_SOURCES`.
 
-Admins can inspect `GET /sources/health`. Seven consecutive failed or partial attempts block a
+Operators can inspect `GET /sources/health`. Seven consecutive failed or partial attempts block a
 source, including same-day retries. Success resets the count. After resolving the cause, set
 the source status to `active`, clear `blocked_since` and reset `consecutive_failures` to zero.
 
@@ -206,7 +219,7 @@ stderr. Exit 0 means success.
 
 The watchdog exits 1 if there are no active sources, the query fails, or any
 active source last succeeded more than 26 hours ago. A source without any success
-counts from when it was added. `GET /health/freshness` reports the same to `admin` sessions. Alert on HTTP errors, an empty array, or any
+counts from when it was added. `GET /health/freshness` reports the same to operators. Alert on HTTP errors, an empty array, or any
 `overdue: true`. Each entry includes the canonical `source` URL and `last_run`
 completion timestamp (null for no success). The API starts no scheduler.
 IMAP and weekly trends remain manual until separately scheduled.

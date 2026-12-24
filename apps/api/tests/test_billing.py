@@ -130,10 +130,32 @@ def test_source_limit(signup):
     assert save(client, "abcde").status_code == 402
 
 
+def test_watchlist_source_limit(signup, monkeypatch):
+    import discovery
+
+    async def trackable(url):
+        return discovery.UNSUPPORTED | {"trackable": True, "currency": "GBP"}
+    monkeypatch.setattr(discovery, "validate_url", trackable)
+    client = signup()
+    stores("a")
+    first, second = (client.post("/watchlists", json={"name": n}).json()["id"] for n in "12")
+    add = lambda wid, name: client.post(f"/watchlists/{wid}/sources", json={"url": f"{name}.example"}).status_code
+    assert [add(first, n) for n in "abcd"] == [201, 201, 201, 402]
+    with SessionLocal() as db:  # the refused store was not registered for collection
+        assert {s.canonical_url: s.currency for s in db.query(Source)} == {
+            "https://a.example": "USD", "https://b.example": "GBP", "https://c.example": "GBP"}
+    assert add(second, "a") == 201  # already counted
+    assert add(second, "a") == 409
+    set_plan(client, "pro")
+    assert add(first, "d") == 201
+
+
 def test_member_limit(signup):
     client = signup()
     invite = lambda: client.post("/team/invite", json={"email": f"m{time.time_ns()}@example.com"})
     assert invite().status_code == 200
+    pending = client.get("/team").json()[1]["email"]
+    assert client.post("/team/invite", json={"email": pending}).status_code == 200  # a resend takes no seat
     refused = invite()
     assert refused.status_code == 402
     assert "Upgrade to Pro to add more team members" in refused.json()["detail"]

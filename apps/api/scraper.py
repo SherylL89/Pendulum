@@ -30,8 +30,8 @@ from sqlalchemy.dialects import postgresql, sqlite
 
 import derived
 from db import SessionLocal
-from source_tracking import discover_vendors, record_attempt
 from models import ProductV2, RawFeedArchive, Source, SourceRun, Variant, VariantSnapshot
+from source_tracking import discover_vendors, record_attempt
 
 USER_AGENT = "Pendulum/2.0 (+https://pendulum.app)"
 PAGE_SIZE = 250
@@ -40,8 +40,6 @@ PAGE_DELAY = (1.0, 2.0)        # seconds between requests to a source
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 MAX_RETRY_WAIT = 60
-PROBE_TIMEOUT = 10
-MAX_PROBE_DELAY = 10           # longest crawl-delay a customer waits out while adding a store
 UNKNOWN_CURRENCY = "XXX"       # ISO 4217 "no currency": never guess USD
 STATUS_RANK = {"failed": 0, "partial": 1, "success": 2}
 
@@ -127,14 +125,13 @@ def _new_client() -> httpx.Client:
 class _PoliteHttp:
     """Spaces out requests, retries transient errors, and obeys robots.txt."""
 
-    def __init__(self, client: httpx.Client, attempts: int = MAX_ATTEMPTS):
+    def __init__(self, client: httpx.Client):
         self.client = client
-        self.attempts = attempts
         self.robots = Protego.parse("")
         self.requested = False
 
     def get(self, url: str, params: dict | None = None) -> httpx.Response:
-        for attempt in range(1, self.attempts + 1):
+        for attempt in range(1, MAX_ATTEMPTS + 1):
             if self.requested:
                 time.sleep(max(random.uniform(*PAGE_DELAY), self.robots.crawl_delay(USER_AGENT) or 0))
             self.requested = True
@@ -142,13 +139,13 @@ class _PoliteHttp:
             try:
                 resp = self.client.get(url, params=params)
             except httpx.TransportError:
-                if attempt == self.attempts:
+                if attempt == MAX_ATTEMPTS:
                     raise
             else:
                 retry_after = resp.headers.get("retry-after", "")
                 if retry_after.isdigit():
                     wait = int(retry_after)
-                if (resp.status_code not in RETRY_STATUSES or attempt == self.attempts
+                if (resp.status_code not in RETRY_STATUSES or attempt == MAX_ATTEMPTS
                         or wait > MAX_RETRY_WAIT):
                     return resp
             time.sleep(wait)
@@ -230,39 +227,6 @@ def fetch_feed(source_url: str, want_currency: bool) -> Feed:
     except Exception as e:
         feed.error = _describe(e)
     return feed
-
-
-def probe(source_url: str) -> tuple[str | None, str | None]:
-    """Check a store someone wants to track: (why it can't be, or None; its currency, if known)."""
-    parts = urlsplit(source_url)
-    root, feed_url = f"https://{parts.netloc}", f"{source_url}/products.json"
-    try:
-        with _new_client() as client:
-            client.timeout = PROBE_TIMEOUT
-            http = _PoliteHttp(client, attempts=1)
-            http.load_robots(root)
-            if (not http.allowed(f"{feed_url}?limit={PAGE_SIZE}&page=1")
-                    or (http.robots.crawl_delay(USER_AGENT) or 0) > MAX_PROBE_DELAY):
-                return "This store doesn’t allow automated tracking.", None
-            resp = http.get(feed_url, params={"limit": 1, "page": 1})
-            if resp.status_code == 429:
-                return "This store is limiting requests right now. Try again in a few minutes.", None
-            if resp.status_code in (401, 403):
-                return "This store blocks automated tracking.", None
-            if resp.status_code >= 500:
-                resp.raise_for_status()
-            try:
-                products = resp.json()["products"] if resp.is_success else None
-            except (ValueError, KeyError, TypeError):
-                products = None
-            if not isinstance(products, list):
-                return ("We couldn’t find a Shopify product feed here. We only support Shopify stores. "
-                        "If this is one, enter its home page."), None
-            if not products:
-                return "This store has no public products to track.", None
-            return None, _detect_currency(http, root)
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        return "We couldn’t reach this store. Check the URL or try again later.", None
 
 
 # ───────────────────────── parsing ─────────────────────────
@@ -442,6 +406,14 @@ def _ensure_source(cfg: dict) -> tuple[int, str, str, str]:
         return source.id, source.platform, source.status, source.currency
 
 
+def register_source(db, url: str, currency: str | None) -> int:
+    """Add a validated store in the caller's transaction. Safe if someone else just added it."""
+    dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
+    db.execute(dialect.insert(Source).values(
+        canonical_url=url, platform="shopify", currency=currency or UNKNOWN_CURRENCY).on_conflict_do_nothing())
+    return db.scalar(select(Source.id).filter_by(canonical_url=url))
+
+
 def _archive(source_id: int, feed: Feed, started_at: datetime) -> None:
     """Keep the raw pages as one gzipped JSON array. Committed before parsing, so a parser
     bug never costs a day of history. Every fetch is kept, including same-day retries; a
@@ -493,7 +465,6 @@ def _store(source_id: int, feed: Feed, started_at: datetime) -> dict:
     with SessionLocal() as db:
         # The row lock serialises overlapping runs of a source (cron plus manual trigger).
         source = db.scalars(select(Source).filter_by(id=source_id).with_for_update()).one()
-
         record_attempt(source, status, _now())
         if source.platform == "shopify" and feed.products:
             discover_vendors(db, source.id, (p.get("vendor") for p in feed.products if isinstance(p, dict)))

@@ -73,7 +73,7 @@ class Store:
             return self.robots if isinstance(self.robots, httpx.Response) else httpx.Response(200, text=self.robots)
         if path == "/meta.json":
             return httpx.Response(200, json=self.meta)
-        n = int(request.url.params["page"])
+        n = int(request.url.params.get("page", 1))
         page = self.pages[n - 1] if n <= len(self.pages) else []
         if isinstance(page, Exception):
             raise page

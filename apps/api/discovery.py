@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from db import SessionLocal, get_db
 from models import DiscoveryCandidate, ProductV2, Source
-from scraper import USER_AGENT
+from scraper import PAGE_SIZE, USER_AGENT
 from source_tracking import discover_vendors
 
 router = APIRouter()
@@ -42,6 +42,15 @@ def _hostname(url: str) -> str:
     return host
 
 
+def store_url(url: str) -> str:
+    """Source identity: the shop, or the localized shop or collection the URL is inside."""
+    url = url.strip()
+    host = _hostname(url)  # ValueError if it is not a public web address
+    path = urlsplit(url if "://" in url else "https://" + url).path
+    scope = re.match(r"(?:/[a-z]{2}(?:-[a-z]{2})?(?=/|$))?(?:/collections/[\w%-]+(?=/|$))?", path, re.I)
+    return f"https://{host}{scope[0]}"
+
+
 async def _public_ip(host):
     records = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     addresses = [ipaddress.ip_address(row[4][0]) for row in records]
@@ -63,7 +72,7 @@ async def _get(client, host, ip, path):
         return response.status_code, data, response.headers.get("location")
 
 
-async def _probe(host, deadline):
+async def _probe(host, scope, deadline):
     ip = await _public_ip(host)
     root = "https://" + host
     async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False,
@@ -75,8 +84,10 @@ async def _probe(host, deadline):
             return UNSUPPORTED | {"reason": "robots.txt unavailable"}
         robots = Protego.parse(raw.decode(errors="replace") if status == 200 else "")
         delay = robots.crawl_delay(USER_AGENT) or 0
-        path = "/products.json?limit=1"
-        if not robots.can_fetch(root + path, USER_AGENT):
+        path = scope + "/products.json?limit=1"
+        if (not robots.can_fetch(root + path, USER_AGENT)
+                or not robots.can_fetch(f"{root}{scope}/products.json?limit={PAGE_SIZE}&page=1", USER_AGENT)  # collection
+                or 0 < TIMEOUT <= delay):
             return UNSUPPORTED | {"reason": "robots.txt disallows the product feed"}
         await asyncio.sleep(delay)
         status, raw, location = await _get(client, host, ip, path)
@@ -84,11 +95,15 @@ async def _probe(host, deadline):
             return _redirect(host, location, path)
         if status == 429 or status >= 500:
             return UNSUPPORTED | {"reason": "feed unavailable"}
+        if status in (401, 403):
+            return UNSUPPORTED | {"reason": "access denied"}
         if status != 200:
             return UNSUPPORTED
         feed = json.loads(raw)
         products = feed.get("products") if isinstance(feed, dict) else None
-        if (not isinstance(products, list) or not products or not isinstance(products[0], dict)
+        if products == []:
+            return UNSUPPORTED | {"reason": "no public products"}
+        if (not isinstance(products, list) or not isinstance(products[0], dict)
                 or not products[0].get("id")):
             return UNSUPPORTED
 
@@ -125,9 +140,10 @@ async def validate_url(url: str) -> dict:
     try:
         deadline = asyncio.get_running_loop().time() + TIMEOUT
         async with asyncio.timeout_at(deadline):
-            result = await _probe(_hostname(url), deadline)
+            host, scope = _hostname(url), urlsplit(store_url(url)).path
+            result = await _probe(host, scope, deadline)
             if isinstance(result, str):
-                result = await _probe(result, deadline)
+                result = await _probe(result, scope, deadline)
             return result if isinstance(result, dict) else UNSUPPORTED
     except TimeoutError:
         return UNSUPPORTED | {"reason": "timeout"}

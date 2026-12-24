@@ -49,7 +49,7 @@ export default function Sidebar() {
       </Link>
       <nav className="px-6 py-6 space-y-1">
         {NAV.filter(n => connected || n.href !== "/calibration").map((n) => {
-          const active = path.startsWith(n.href);
+          const active = n.href === "/settings" ? path === n.href : path.startsWith(n.href);
           const badge = n.badgeKey === "unread" ? unread : 0;
           return (
             <Link

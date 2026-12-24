@@ -1,9 +1,10 @@
 """Team and watchlist management. Run as described in test_scraper.py."""
 
+import asyncio
 import re
 import socket
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import httpx
@@ -14,9 +15,10 @@ from test_scraper import DAY1, Store, clean, product, run, schema  # noqa: F401 
 from test_signals import no_watchlists  # noqa: F401
 
 import digest_email
+import discovery
 import scraper
 from db import SessionLocal
-from models import Preference, Source
+from models import Preference, Source, Tenant
 
 PASSWORD = "very long password"
 
@@ -90,14 +92,11 @@ def test_invite_survives_missing_smtp(monkeypatch):
     assert r.status_code == 200 and r.json()["email_sent"] is False
 
 
-def test_seat_limit():
-    a = signup()
-    codes = [a.post("/team/invite", json={"email": f"{uuid4().hex}@example.com"}).status_code for _ in range(10)]
-    assert codes == [200] * 9 + [400]
-
-
 def test_roles_and_removal(mail):
     a, other = signup(), signup()
+    with SessionLocal(tenant_id=a.tenant_id) as db:
+        db.get(Tenant, a.tenant_id).plan = "pro"
+        db.commit()
     m = invited(a, mail)
     for client in (m, other):  # a member, and another team's admin
         expected = 403 if client is m else 404
@@ -126,21 +125,22 @@ def test_roles_and_removal(mail):
     assert (collection["name"], collection["shared_with"]) == ("Kept", [a.id])
 
 
-def shops(monkeypatch, **stores):
+def shops(monkeypatch, store):
+    """Every host is this store to the validator."""
     def respond(request):
-        store = stores[request.url.host.split(".")[0]]
         if isinstance(store, Exception):
             raise store
         return store(request)
-    monkeypatch.setattr(scraper.time, "sleep", lambda s: None)
-    monkeypatch.setattr(scraper, "_new_client", lambda: httpx.Client(transport=httpx.MockTransport(respond)))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(discovery, "_public_ip", AsyncMock(return_value="1.1.1.1"))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
 
 
 def test_add_collect_and_remove_a_store(monkeypatch, run):
     a, b = signup(), signup()
     wid = a.post("/watchlists", json={"name": " Rivals "}).json()["id"]
     path = f"/watchlists/{wid}/sources"
-    shops(monkeypatch, shop=Store([product(1)]))
+    shops(monkeypatch, Store([product(1)]))
     assert b.post(path, json={"url": "shop.test"}).status_code == 404
     added = a.post(path, json={"url": "Shop.test/products.json?page=2"})
     assert added.status_code == 201, added.text
@@ -177,7 +177,7 @@ def test_add_collect_and_remove_a_store(monkeypatch, run):
     (Store(httpx.Response(404)), "Shopify"),
     (Store(httpx.Response(200, text="<html>")), "Shopify"),
     (Store(httpx.Response(403)), "blocks"),
-    (Store(httpx.Response(429)), "Try again"),
+    (Store(httpx.Response(429)), "reach"),
     (Store([]), "no public products"),
     (Store([product(1)], robots="User-agent: *\nDisallow: /products.json"), "allow"),
     (Store([product(1)], robots="User-agent: *\nCrawl-delay: 9999"), "allow"),
@@ -187,7 +187,7 @@ def test_add_collect_and_remove_a_store(monkeypatch, run):
 def test_untrackable_stores(monkeypatch, store, reason):
     a = signup()
     wid = a.post("/watchlists", json={"name": "W"}).json()["id"]
-    shops(monkeypatch, shop=store)
+    shops(monkeypatch, store)
     r = a.post(f"/watchlists/{wid}/sources", json={"url": "https://shop.test"})
     assert r.status_code == 422 and reason in r.json()["detail"]
     with SessionLocal() as db:
@@ -207,7 +207,23 @@ def test_never_connects_to_private_addresses(monkeypatch, address):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (address, 0))])
     with scraper._new_client() as client, pytest.raises(scraper.ForbiddenAddress):
         client.get("https://store.example")
-    assert "reach" in scraper.probe("https://store.example")[0]
+    monkeypatch.setattr(discovery, "_get", AsyncMock(side_effect=AssertionError))
+    assert asyncio.run(discovery.validate_url("https://store.example")) == discovery.UNSUPPORTED
+
+
+@pytest.mark.parametrize("url,identity", [
+    ("Shop.test/products/dress?x=1", "https://shop.test"),
+    ("https://shop.test/products.json", "https://shop.test"),
+    (" https://shop.test/en-gb/collections/new/products/dress ", "https://shop.test/en-gb/collections/new"),
+    ("https://shop.test/collections/new/products.json", "https://shop.test/collections/new"),
+    ("https://shop.test/collections/..", "https://shop.test"),
+])
+def test_any_page_identifies_the_store(monkeypatch, url, identity):
+    assert discovery.store_url(url) == identity
+    store = Store([product(1)])
+    shops(monkeypatch, store)
+    assert asyncio.run(discovery.validate_url(url))["trackable"]
+    assert store.requests[1].url.path == identity.removeprefix("https://shop.test") + "/products.json"
 
 
 def test_connects_to_the_address_it_checked(monkeypatch):

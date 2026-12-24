@@ -4,11 +4,13 @@ import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { json, request } from "@/lib/api";
 import { useCurrentUser } from "@/lib/auth";
+import type { Billing } from "@/lib/billing";
 import { useApi } from "@/lib/useApi";
 
 export default function Settings() {
   const user = useCurrentUser();
   const { data, failed } = useApi<{ company: string }>("/onboarding");
+  const { data: billing } = useApi<Billing>("/billing/status");
   const [company, setCompany] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
@@ -68,9 +70,14 @@ export default function Settings() {
         <Link href="/team" className="btn">Manage team</Link>
       </section>
 
-      <section className="card p-6">
-        <h2 className="text-xl font-semibold">Plan</h2>
-        <p className="mt-1 text-sm"><span className="font-semibold">Free</span>, with up to 10 team members.</p>
+      <section className="card p-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold">Plan</h2>
+          <p className="mt-1 text-sm text-ink/60">
+            {billing ? `You are on the ${billing.plan.name} plan.` : "See your plan, usage and limits."}
+          </p>
+        </div>
+        <Link href="/settings/billing" className="btn">View plan</Link>
       </section>
     </div>
   );
