@@ -232,3 +232,33 @@ def test_webhook_finds_the_right_tenant(signup, fake):
     assert tenant(client).plan == "pro"
     fake.v1.subscriptions.list.side_effect = stripe.APIConnectionError("offline")
     assert send(client, manual).status_code == 503
+
+
+def test_onboarding_discovers_stores_atomically(signup, monkeypatch):
+    import discovery
+
+    calls = []
+
+    async def validate(url):
+        calls.append(url)
+        if url == "https://blocked.example":
+            return discovery.UNSUPPORTED | {"reason": "access denied"}
+        return {"trackable": True, "currency": "GBP"}
+
+    monkeypatch.setattr(discovery, "validate_url", validate)
+    client = signup()
+    assert save(client, "abcde").status_code == 402
+    assert not calls
+    assert save(client, "abca").status_code == 200
+    assert save(client, "abc").status_code == 200
+    assert sorted(calls) == [f"https://{n}.example" for n in "abc"]
+    refused = save(client, ["d", "blocked"])
+    assert refused.status_code == 422
+    assert "blocked.example" in refused.json()["detail"] and "blocks automated" in refused.json()["detail"]
+    assert client.get("/onboarding").json()["urls"] == calls[:3]
+    with SessionLocal() as db:
+        assert {s.canonical_url: s.currency for s in db.query(Source)} == {
+            f"https://{n}.example": "GBP" for n in "abc"}
+    set_plan(client, "pro")
+    assert save(client, "abcde").status_code == 200
+    assert client.get("/billing/status").json()["usage"]["sources"] == 5

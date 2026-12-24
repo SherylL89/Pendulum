@@ -1,4 +1,6 @@
-"""Tenant setup. Only registered collection sources can enter a watchlist."""
+"""Tenant setup and competitor discovery."""
+
+import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, HttpUrl
@@ -6,10 +8,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 import billing
+import discovery
+import watchlists
 from auth import Profile, current_user
 from db import get_db
 from models import Preference, Source, Tenant, Watchlist, WatchlistSource
-from scraper import canonical_url
+from scraper import register_source
 
 router = APIRouter(prefix="/onboarding")
 
@@ -45,20 +49,51 @@ def company(body: Company, user: Profile = Depends(current_user), db: Session = 
     return {"step": 2}
 
 
+async def _validate_stores(urls):
+    # Bound both outbound concurrency and the time spent on large submissions.
+    results = {}
+    try:
+        async with asyncio.timeout(25):
+            for start in range(0, len(urls), 5):
+                batch = urls[start:start + 5]
+                checks = await asyncio.gather(*(discovery.validate_url(url) for url in batch))
+                results.update(zip(batch, checks))
+    except TimeoutError:
+        raise HTTPException(422, "Store checks timed out. Try fewer URLs at once.") from None
+    return results
+
+
 @router.put("/competitors")
 def competitors(body: Competitors, user: Profile = Depends(current_user), db: Session = Depends(get_db)):
-    # Match the collector's canonical identity without issuing requests to arbitrary hosts.
-    if any(url.username or url.password for url in body.urls):
-        raise HTTPException(422, "Remove credentials from the URLs.")
-    urls = list(dict.fromkeys(canonical_url(str(url)) for url in body.urls))
-    sources = {s.canonical_url: s.id for s in db.scalars(select(Source).where(
-        Source.canonical_url.in_(urls), Source.status == "active", Source.platform == "shopify"))}
-    missing = [url for url in urls if url not in sources]
+    try:
+        urls = list(dict.fromkeys(discovery.store_url(str(url)) for url in body.urls))
+    except ValueError:
+        raise HTTPException(422, "Enter public store URLs without credentials or custom ports.") from None
+
+    # Reject requests that cannot fit before doing network I/O. Recheck actual
+    # usage under the tenant lock below, including separately added stores.
+    billing.check_limit(db.get(Tenant, user.tenant_id), "sources",
+                        billing.usage(db, user.tenant_id)["sources"], len(urls))
+    known = set(db.scalars(select(Source.canonical_url).where(Source.canonical_url.in_(urls))))
+    missing = [url for url in urls if url not in known]
+    checked = {}
     if missing:
-        raise HTTPException(422, "We can’t track these stores yet: " + ", ".join(missing))
+        db.rollback()  # release the connection before contacting stores
+        checked = asyncio.run(_validate_stores(missing))
+        errors = [f"{url}: {watchlists.REFUSALS.get(result['reason'], watchlists.UNREACHABLE)}"
+                  for url, result in checked.items() if not result["trackable"]]
+        if errors:
+            raise HTTPException(422, " ".join(errors))
 
     tenant = billing.lock_tenant(db, user.tenant_id)
     before = billing.usage(db, tenant.id)["sources"]
+    for url in sorted(checked):
+        register_source(db, url, checked[url]["currency"])
+    sources = {s.canonical_url: s.id for s in db.scalars(select(Source).where(
+        Source.canonical_url.in_(urls), Source.status == "active", Source.platform == "shopify"))}
+    unavailable = [url for url in urls if url not in sources]
+    if unavailable:
+        raise HTTPException(422, "Tracking is unavailable for: " + ", ".join(unavailable))
     watch = db.scalar(select(Watchlist).filter_by(active=True).order_by(Watchlist.id))
     if not watch and urls:
         watch = Watchlist()

@@ -59,7 +59,8 @@ class AuthTest(unittest.TestCase):
         body = {"urls": ["https://shop.example/products.json"]}
         for _ in range(2):
             self.assertEqual(self.a.put(path, json=body).status_code, 200)
-        self.assertEqual(self.a.put(path, json={"urls": ["https://other.example"]}).status_code, 422)
+        with patch("discovery.validate_url", return_value={"trackable": False, "reason": "not supported"}):
+            self.assertEqual(self.a.put(path, json={"urls": ["https://other.example"]}).status_code, 422)
         self.assertEqual(self.a.put("/onboarding/categories", json={"categories": ["Tops"]}).status_code, 200)
         self.assertEqual(self.a.put("/onboarding/complete").status_code, 200)
         self.assertEqual(self.a.get("/onboarding").json(), {

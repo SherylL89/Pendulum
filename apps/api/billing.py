@@ -46,9 +46,12 @@ def enforce_limit(db: Session, tenant: Tenant, resource: Resource, before: int):
 
     A tenant already over its limit, such as after a downgrade, can still reduce its usage.
     """
+    check_limit(tenant, resource, before, usage(db, tenant.id)[resource])
+
+
+def check_limit(tenant: Tenant, resource: Resource, before: int, now: int):
     plan = PLANS[tenant.plan]
     limit = plan[f"max_{resource}"]
-    now = usage(db, tenant.id)[resource]
     if limit is None or now <= limit or now <= before:
         return
     ids = list(PLANS)
