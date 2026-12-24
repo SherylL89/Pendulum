@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import BuyerBrief from "./BuyerBrief";
 import Cited, { Segment, ToolCall } from "@/components/Cited";
 import { api, json } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -50,7 +51,7 @@ export default function Reports() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-4xl font-bold">Reports</h1>
           <p className="text-sm text-ink/60 mt-1">
@@ -59,7 +60,7 @@ export default function Reports() {
         </div>
         <div className="text-right shrink-0">
           <button onClick={generate} disabled={busy} className="btn-accent disabled:opacity-50">
-            {busy ? "Generating…" : "Generate new report"}
+            {busy ? "Generating…" : "Generate trend report"}
           </button>
           {list.weekly_limit !== null && (
             <p className="text-xs text-ink/60 mt-1">{list.used} of {list.weekly_limit} used in the last 7 days</p>
@@ -68,8 +69,9 @@ export default function Reports() {
       </div>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
 
+      <BuyerBrief />
       {shown === undefined ? (
-        <p className="card p-6 text-sm text-ink/60">No reports yet. Generate your first one.</p>
+        <p className="card p-6 text-sm text-ink/60">No saved trend reports yet.</p>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[16rem_minmax(0,1fr)] gap-6 items-start">
           <nav aria-label="Past reports" className="card divide-y divide-ink/10 overflow-hidden">

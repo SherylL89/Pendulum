@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 import ai
+import buyer_brief
 import llm_usage
 import trend_agent
 from db import get_db
@@ -102,6 +103,11 @@ def list_reports(db: Session = Depends(get_db)):
                     for r in rows],
         "weekly_limit": _limit(db, tenant_id), "used": _used(db, tenant_id)[0],
     }
+
+
+@router.get("/buyer-brief")
+def weekly_brief(panel: Literal["pilot", "watched"] = "pilot", db: Session = Depends(get_db)):
+    return buyer_brief.build(db, db.info["tenant_id"], panel)
 
 
 @router.get("/{report_id}")

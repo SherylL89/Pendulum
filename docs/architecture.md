@@ -1,6 +1,6 @@
 # Pendulum Architecture
 
-Updated: Build 2 · December 2026
+Updated: Build 3 · December 2026
 
 ---
 
@@ -215,6 +215,36 @@ From `apps/api`, run `python benchmark_matches.py` with the API dependencies ins
 | Global ranking | 349.4 ms | 145.1 ms | 4,770 | 20,273 |
 
 The global result took 41.6 ms longer at the warm median and found the planted best hit. This fixture measures retrieval and ordering only. A separate local PostgreSQL run on the same synthetic catalog returned ID 20,273 first after checking 4,770 candidates. The first request took 233.4 ms and the median of five subsequent requests was 87.6 ms. Hosted PostgreSQL latency and a representative blind evaluation remain open. Record top-five precision, misses, coverage and recall against Shopify taxonomy alone before claiming the 90% precision and five-point recall improvement targets.
+
+## Build 3 · Weekly buyer brief
+
+Reports loads `GET /reports/buyer-brief` as a read-only, deterministic query. The separate trend report button still uses the existing queued generation route and its quotas. Opening or refreshing the brief creates no job, calls no model, sends no email and writes no report. It uses active watchlist membership from the authenticated tenant. It never expands an account's source entitlement.
+
+The default `panel=pilot` matches the exact storefront hosts dissh.com, aninebing.com, staud.clothing, veronicabeard.com and thefrankieshop.com, with or without www. These names identify candidates only. A US market entry in `PENDULUM_SOURCE_MARKETS` for the exact canonical URL and USD pricing are required. Missing stores, unverifiable markets and inactive, incomplete or stale sources are surfaced separately. The `watched` panel evaluates all watched sources under the same rules.
+
+### Evidence and ranking
+
+- The cutoff is the latest successful complete run for each store completed by the evaluation time, at most 26 hours old. A variant must be available and positively priced at every step. Missing days, partial runs, missing listings and unavailable or invalid observations break the path.
+- Eight consecutive UTC dates establish a seven-day comparison. A shorter uninterrupted suffix of two through seven observations supports only a shorter change. One date alone never supports a recommendation. The same variant ID must support both prices. Size, color, SKU and URL come from current catalog metadata. Historical labels, logged-out shipping to ZIP 10001, offer terms and public eligibility cannot be independently verified by these snapshots.
+- Rank actual net price declines by weekly evidence first, then percentage decrease, longer interval, product ID and variant ID. Keep one winning variant per product. An advertised comparison price alone never qualifies. The five-card limit is applied after ranking across the entire panel. Per-store counts and the omitted count expose truncation. This query bypasses the legacy agent's 25-row and 60-point limits.
+- Each card links to product history and style matches and includes a storefront link when a handle exists. Run and snapshot IDs identify the underlying prices, availability and dates. The endpoint reads selected paths again before publication and suppresses recommendations if evidence has changed. A refresh recomputes the brief. No weekly drops among covered variants means no action on that evidence. Absence of comparable data is explicitly inconclusive.
+
+### Local sandbox
+
+From `apps/api`, run `python sandbox_brief.py > /tmp/brief-replay.jsonl`. The standalone process clears inherited settings, sets the model spend cap to zero, denies outbound socket requests and migrates a disposable in-memory SQLite database for each seed. Each JSON line includes the frozen event ledger, fixture script checksum, runtime versions and timed responses with evidence IDs. The replay inserts synthetic observations directly. It exercises watchlist mutations against preloaded sources, including duplicates, source 21 and membership-limit policy. No subscriptions or provider calls are needed.
+
+The local run used Python 3.14.3 and SQLAlchemy 2.0.59. Seeds 42, 43 and 44 rotated price cuts across 50 synthetic stores in five blocks. Each store carried 100 styles in two colors and four sizes for 56 daily dates, or 2,240,000 observations per seed. Four arms ran at days 1, 2, 7, 14, 21, 28, 35, 42, 49 and 56. Evaluation excluded future dates. Times below cover the query and assembly, excluding HTTP, setup and serialization.
+
+| Arm | Calls | Median ms | p95 ms |
+|---|---:|---:|---:|
+| Pro 5 | 30 | 136 | 150 |
+| Pro 20 | 30 | 613 | 689 |
+| Enterprise 20 | 30 | 603 | 647 |
+| Enterprise 50 | 30 | 1,481 | 1,696 |
+
+Matched 20-store responses agreed at all 30 checkpoints. Pro rejected source 21 with HTTP 402 and Enterprise accepted it. In each final 50-store replay the winning 60% cut came from store 48, 49 or 50. Ten products fell, five appeared and five were explicitly omitted. API regressions separately cover the pilot, stock substitutions, comparison-price-only changes, partial days, stale observations, tenant isolation, evidence mutation and a 30th-row winner.
+
+These are synthetic feasibility results. They do not establish Enterprise buyer value or hosted throughput. PostgreSQL replay, real pilot coverage, partner and campaign data, manual blind scoring, broader event-class controls, timed worksheet comparisons and AI quality remain unverified. The goals of at least 90% precision in the top five, 80% eligible-event recall and a 25% improvement in median decision time have not been measured. The ten-point expansion recall gate and shared-panel precision safeguard remain open.
 
 ## Decision log
 
