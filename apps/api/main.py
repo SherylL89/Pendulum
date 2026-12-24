@@ -35,6 +35,7 @@ import manual_refresh
 import fashion_matching
 import markdown_intelligence
 import pdf_export
+import planning
 import reports
 import report_cache
 import scraper
@@ -78,6 +79,7 @@ app.include_router(watchlists.router)
 app.include_router(discovery.router)
 app.include_router(billing.router)
 app.include_router(reports.router)
+app.include_router(planning.router)
 app.middleware("http")(auth.require_session)
 app.add_exception_handler(RequestValidationError, auth.validation_error)
 

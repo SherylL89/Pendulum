@@ -426,3 +426,12 @@ class BenchmarkData(TenantOwned, Base):
     quantity: Mapped[int]
     revenue: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     date: Mapped[date]
+
+
+class PlanningEvent(TenantOwned, Base):
+    __tablename__ = "planning_events"
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(8), primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict] = mapped_column(JSON)

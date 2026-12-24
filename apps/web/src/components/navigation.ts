@@ -26,6 +26,7 @@ type Item = { href: string; label: string; icon: string; tag?: "Demo" | "Preview
 export const groups: { title: string; items: Item[] }[] = [
   { title: "Overview", items: [
     { href: "/dashboard", label: "Dashboard", icon: icons.home },
+    { href: "/decisions", label: "Decision center", icon: icons.target },
     { href: "/signals", label: "Signals", icon: icons.signal },
     { href: "/reports", label: "Reports", icon: icons.chart },
   ] },
