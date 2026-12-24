@@ -25,7 +25,7 @@ from sqlalchemy import select
 
 import scraper
 from db import SessionLocal
-from models import ProductV2, RawFeedArchive, Source, SourceRun, Variant, VariantSnapshot
+from models import DiscoveryCandidate, ProductV2, RawFeedArchive, Source, SourceRun, Variant, VariantSnapshot
 
 DAY1 = datetime(2026, 12, 23, 6, tzinfo=timezone.utc)
 
@@ -40,7 +40,7 @@ def schema():
 @pytest.fixture(autouse=True)
 def clean():
     with SessionLocal() as db:
-        for model in (VariantSnapshot, SourceRun, RawFeedArchive, Variant, ProductV2, Source):
+        for model in (DiscoveryCandidate, VariantSnapshot, SourceRun, RawFeedArchive, Variant, ProductV2, Source):
             db.query(model).delete()
         db.commit()
 
@@ -308,3 +308,67 @@ def test_discount_is_per_variant():
     "https://Shop.test/products.json", "http://shop.test/products.json?limit=250&page=2", "shop.test/"])
 def test_canonical_url(url):
     assert scraper.canonical_url(url) == "https://shop.test"
+
+
+def test_health_counts_attempts_even_when_retaining_good_snapshot(run):
+    run(Store([]))
+    run(Store([product(1)]))
+    assert rows(Source)[0].consecutive_failures == 0
+    for _ in range(6):
+        run(Store([]))
+    assert rows(Source)[0].status == "active"
+    run(Store([]))
+    source, = rows(Source)
+    assert source.status == "blocked" and source.consecutive_failures == 7
+    assert source.last_success and source.last_failure and source.blocked_since
+    assert rows(SourceRun)[0].complete
+    store = Store([product(2)])
+    assert run(store)["sources"][0]["status"] == "skipped"
+    assert not store.requests
+
+
+def test_discovery_and_admin_routes(run, monkeypatch, capsys):
+    import auth
+    import cli
+    import discovery
+    from main import app
+    from fastapi.testclient import TestClient
+
+    run(Store([product(1)]))
+    assert not rows(DiscoveryCandidate)
+    run(Store([product(1), product(2, vendor="REAL  brand"), product(3, vendor="Other")]))
+    assert sorted(c.vendor_key for c in rows(DiscoveryCandidate)) == ["other", "real brand"]
+    with SessionLocal() as db:
+        db.query(DiscoveryCandidate).delete()
+        db.commit()
+    capsys.readouterr()
+    for added in (2, 0):
+        assert cli.main(["discover"]) == 0
+        assert json.loads(capsys.readouterr().out)["added"] == added
+
+    calls = []
+    monkeypatch.setenv("OPERATOR_TENANT_ID", "1")
+
+    async def fake_validate(url):
+        calls.append(url)
+        name = "Other" if url == "https://other.com" else "Real Brand"
+        return discovery.UNSUPPORTED | dict(trackable=True, platform="shopify", store_name=name, reason=None)
+
+    monkeypatch.setattr(discovery, "validate_url", fake_validate)
+    path = "/discovery/candidates"
+    with TestClient(app) as client:
+        profile = auth.Profile(id=1, tenant_id=1, email="a@example.com", name="a", role="member")
+        monkeypatch.setattr(auth, "authenticate", lambda header: profile)
+        assert client.get(path).status_code == client.get("/sources/health").status_code == 403
+        assert client.post(path + "/1/probe").status_code == 403
+        assert client.post("/sources/validate", json={"url": "shop.test"}).json()["trackable"]
+        profile.role = "admin"
+        assert client.get("/sources/health").json()[0]["consecutive_failures"] == 0
+        first, second = client.get(path).json()
+        assert first["status"] == "pending" and first["discovered_from"] == rows(Source)[0].id
+        assert client.post(f"{path}/{first['id']}/probe").json()["store_url"] == "https://other.com"
+        assert client.post(path + "/999999/probe").status_code == 404
+    assert cli.main(["probe-candidates"]) == 0
+    assert cli.main(["probe-candidates"]) == 0
+    assert calls == ["shop.test", "https://other.com", "https://realbrand.com"]
+    assert all(c.status == "trackable" for c in rows(DiscoveryCandidate))

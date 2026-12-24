@@ -140,6 +140,30 @@ reports but nothing to the dashboard. `--reset` deletes all v1 data first, inclu
 shown. Collections keep their names and start empty, because v1 products have no v2 equivalent.
 Their old contents are kept in `collections.v1_product_ids`.
 
+## Shopify discovery
+
+After `alembic upgrade head`, signed-in members and admins can send
+`{"url":"https://shop.example"}` to `POST /sources/validate`. The probe checks a public HTTPS
+store's robots rules, product feed and optional metadata within ten seconds. Missing metadata
+fields are null. Validation leaves the source registry and watchlists unchanged.
+
+Collection records candidates when a feed contains at least two distinct vendors.
+Run these commands weekly in order from `apps/api` with the collector's database environment.
+Both print JSON and can run again without duplicating candidates.
+
+- `python -m cli discover` backfills vendors from stored products for active Shopify sources.
+- `python -m cli probe-candidates` checks pending vendors at a guessed domain such as
+  `realbrand.com` for Real Brand. Verify ownership before adding a matching shop.
+
+Admins can review `GET /discovery/candidates` and retry `POST /discovery/candidates/{id}/probe`
+with an optional `{"url":"https://known-store.example"}`. A missing or mismatched shop name on
+a guessed domain, or an inconclusive request, leaves the candidate at `probed` for review.
+Discovery never adds guessed domains to `SCRAPE_SOURCES`.
+
+Admins can inspect `GET /sources/health`. Seven consecutive failed or partial attempts block a
+source, including same-day retries. Success resets the count. After resolving the cause, set
+the source status to `active`, clear `blocked_since` and reset `consecutive_failures` to zero.
+
 ## Daily collection and missed-run alerts
 
 To collect by hand, run `python -m cli collect` from `apps/api`, or

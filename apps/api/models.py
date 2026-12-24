@@ -168,6 +168,27 @@ class Source(Base):
     status: Mapped[str] = mapped_column(Text, server_default="active")  # active | blocked | removed
     robots_txt_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    consecutive_failures: Mapped[int] = mapped_column(server_default="0")
+    last_success: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_failure: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    blocked_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DiscoveryCandidate(Base):
+    __tablename__ = "discovery_candidates"
+    __table_args__ = (
+        UniqueConstraint("discovered_from", "vendor_key", name="uq_candidate_source_vendor"),
+        CheckConstraint("status IN ('pending','probed','trackable','not_found')",
+                        name="ck_candidate_status"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vendor_name: Mapped[str] = mapped_column(Text)
+    vendor_key: Mapped[str] = mapped_column(Text)
+    discovered_from: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
+    discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(Text, server_default="pending", index=True)
+    store_url: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
 
 
 class Brand(Base):

@@ -48,8 +48,16 @@ def deliver_digest(cadence):
     return deliver(cadence)
 
 
+def discovery_job(probe=False):
+    with redirect_stdout(sys.stderr):
+        import discovery
+
+        return discovery.probe_pending() if probe else discovery.discover()
+
+
 def main(argv=None) -> int:
-    commands = {"collect": collect, "freshness": freshness,
+    commands = {"discover": discovery_job, "probe-candidates": lambda: discovery_job(True),
+                "collect": collect, "freshness": freshness,
                 "digest-daily": lambda: deliver_digest("daily"),
                 "digest-weekly": lambda: deliver_digest("weekly")}
     parser = argparse.ArgumentParser(description=__doc__)
