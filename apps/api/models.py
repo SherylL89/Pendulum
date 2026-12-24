@@ -287,3 +287,51 @@ class WatchlistSource(Base):
     __tablename__ = "watchlist_sources"
     watchlist_id: Mapped[int] = mapped_column(ForeignKey("watchlists.id"), primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), primary_key=True)
+
+
+# ───────────────────────── v2: trend agent ─────────────────────────
+
+class TrendReportV2(TenantOwned, Base):
+    """One generation job and the report it produced."""
+    __tablename__ = "trend_reports_v2"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued','running','complete','failed')", name="ck_trend_reports_v2_status"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(Text, server_default="queued")
+    progress: Mapped[str] = mapped_column(Text, server_default="")
+    model: Mapped[str | None] = mapped_column(Text)          # null: written by rules, not a model
+    content: Mapped[dict | None] = mapped_column(JSON)       # rendered text with citations
+    tool_calls: Mapped[list | None] = mapped_column(JSON)    # every tool result: the evidence
+    tokens_used: Mapped[int] = mapped_column(server_default="0")
+    cost: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")  # USD
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LlmCall(Base):
+    """Append-only log of model calls. Not TenantOwned: enrichment runs for no tenant."""
+    __tablename__ = "llm_calls"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"))
+    report_id: Mapped[int | None] = mapped_column(ForeignKey("trend_reports_v2.id"))
+    purpose: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int] = mapped_column(server_default="0")        # excluding cached ones
+    cache_read_tokens: Mapped[int] = mapped_column(server_default="0")
+    cache_write_tokens: Mapped[int] = mapped_column(server_default="0")
+    output_tokens: Mapped[int] = mapped_column(server_default="0")
+    cost: Mapped[Decimal] = mapped_column(Numeric(12, 6))                # USD
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class TextEmbedding(TenantOwned, Base):
+    """Search index over the tenant's newsletters and reports, filled when first searched."""
+    __tablename__ = "text_embeddings"
+    __table_args__ = (UniqueConstraint("tenant_id", "kind", "ref_id", name="uq_text_embeddings_tenant_id_kind_ref_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)                  # newsletter | report
+    ref_id: Mapped[int]
+    model: Mapped[str] = mapped_column(Text)                 # vectors of different models do not compare
+    vector: Mapped[list] = mapped_column(JSON)

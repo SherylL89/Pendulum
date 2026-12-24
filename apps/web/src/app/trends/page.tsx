@@ -1,27 +1,19 @@
 "use client";
 
 import { useApi } from "@/lib/useApi";
+import Link from "next/link";
 import { useState } from "react";
 import PdfButton from "@/components/PdfButton";
-import { post } from "@/lib/api";
 
 type Report = { id: number; title: string; kind: string; season: string; summary: string; body: string };
 
 export default function Trends() {
   const [tab, setTab] = useState<"industry" | "social">("industry");
-  const { data: reports, failed, reload: load } = useApi<Report[]>("/trends");
-  const [generating, setGenerating] = useState(false);
+  const { data: reports, failed } = useApi<Report[]>("/trends");
   const [open, setOpen] = useState<Report | null>(null);
 
   if (failed) return <p role="alert">Unable to load data.</p>;
   if (!reports) return <p>Loading…</p>;
-
-  async function generate() {
-    setGenerating(true);
-    await post("/trends/generate");
-    load();
-    setGenerating(false);
-  }
 
   const shown = reports.filter((r) => r.kind === tab || r.season === "Generated");
 
@@ -29,9 +21,7 @@ export default function Trends() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="font-display text-4xl font-bold">Trend Inspiration</h1>
-        <button onClick={generate} disabled={generating} className="btn-accent">
-          {generating ? "Generating…" : "✦ Generate AI report"}
-        </button>
+        <Link href="/reports" className="btn-accent">✦ AI reports</Link>
       </div>
 
       <div className="flex gap-6 border-b border-ink/10 text-sm font-semibold uppercase tracking-wide">

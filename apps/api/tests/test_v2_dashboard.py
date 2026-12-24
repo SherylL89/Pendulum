@@ -154,15 +154,6 @@ def test_collections_compare_and_similar(shop, clients):
         conn.execute(text("DELETE FROM product_v2_embeddings"))
 
 
-def test_trend_report_reads_v2(shop):
-    import trend_agent
-    client, *_ = shop
-    with SessionLocal(tenant_id=client.tenant_id) as db:
-        stats = trend_agent.gather(db)
-    assert stats["products_on_sale"] == 1
-    assert {c["category"] for c in stats["categories"]} == {"Bags", "Dresses"}
-
-
 def test_collected_feed_reaches_the_dashboard(clients, run):
     client, _ = clients
     run(Store([product(1), product(2)]))

@@ -23,7 +23,8 @@ def classify(subject: str, body: str) -> dict:
     """Claude classifies brand + kind; keyword fallback keeps it functional keyless."""
     result = ai._ask_json(
         'Classify this fashion marketing email. JSON: {"brand":str,"kind":'
-        f'{KINDS}' + '}\n\nSubject: ' + subject + "\n\nBody:\n" + body[:4000]
+        f'{KINDS}' + '}\n\nSubject: ' + subject + "\n\nBody:\n" + body[:4000],
+        purpose="classify_newsletter",
     )
     if result and result.get("kind") in KINDS:
         return result

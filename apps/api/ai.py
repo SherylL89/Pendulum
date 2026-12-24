@@ -3,6 +3,8 @@
 import json
 import os
 
+import llm_usage
+
 MODEL = "claude-sonnet-4-5"
 
 
@@ -19,10 +21,11 @@ def _client():
 
 
 def _ask_json(prompt: str | list, system: str = "Reply with valid JSON only.",
-              max_tokens: int = 1500) -> dict | None:
-    """None when there is no key, the call fails, or the reply is truncated or not JSON."""
+              max_tokens: int = 1500, purpose: str = "other") -> dict | None:
+    """None when there is no key, the daily spend cap is reached, the call fails, or the
+    reply is truncated or not JSON."""
     client = _client()
-    if client is None:
+    if client is None or llm_usage.over_cap():
         return None
     try:
         msg = client.messages.create(
@@ -31,9 +34,9 @@ def _ask_json(prompt: str | list, system: str = "Reply with valid JSON only.",
             system=system,
             messages=[{"role": "user", "content": prompt}],
         )
-        print(f"INFO: claude call model={MODEL} input_tokens={msg.usage.input_tokens} "
-              f"output_tokens={msg.usage.output_tokens} stop_reason={msg.stop_reason}")
+        llm_usage.record(purpose, MODEL, msg.usage)
         if msg.stop_reason != "end_turn":  # e.g. max_tokens: the reply is incomplete
+            print(f"WARNING: claude reply is incomplete: stop_reason={msg.stop_reason}")
             return None
         text = msg.content[0].text.strip()
         if text.startswith("```"):
@@ -56,7 +59,7 @@ FALLBACK_TAGS = {
 def tag_image(image_b64: str, media_type: str) -> dict:
     """Tag an uploaded product image with category/colors/style/material."""
     client = _client()
-    if client is None:
+    if client is None or llm_usage.over_cap():
         return FALLBACK_TAGS
     try:
         msg = client.messages.create(
@@ -71,6 +74,7 @@ def tag_image(image_b64: str, media_type: str) -> dict:
                 ],
             }],
         )
+        llm_usage.record("tag_image", MODEL, msg.usage)
         text = msg.content[0].text.strip()
         if text.startswith("```"):
             text = text.strip("`").removeprefix("json").strip()
@@ -79,25 +83,3 @@ def tag_image(image_b64: str, media_type: str) -> dict:
         return out
     except Exception:
         return FALLBACK_TAGS
-
-
-def generate_trend_report(stats: dict) -> dict:
-    """Agentic-lite loop: draft from aggregates, verify numbers, return report."""
-    draft = _ask_json(
-        "You are a fashion trend analyst. Using ONLY these aggregates, write a trend report. "
-        'JSON: {"title":str,"summary":str,"body":str(markdown, ~300 words),"verified_numbers":[str]}\n\n'
-        f"Aggregates: {json.dumps(stats)}"
-    )
-    if draft:
-        # verify pass: every number cited must appear in the aggregates
-        nums_ok = all(str(n) in json.dumps(stats) for n in draft.get("verified_numbers", []))
-        draft["verified"] = bool(nums_ok)
-        draft["source"] = "claude"
-        return draft
-    return {
-        "title": "High Street Womenswear: Signals This Month",
-        "summary": "Bags and knit layers lead engagement; price cuts cluster mid-month.",
-        "body": "Fallback report generated without an API key. Set ANTHROPIC_API_KEY to enable live analysis.",
-        "verified": True,
-        "source": "fallback",
-    }

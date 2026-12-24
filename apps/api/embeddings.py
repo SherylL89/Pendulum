@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from functools import lru_cache
 
 import httpx
@@ -68,6 +69,23 @@ def embed_text(text_in: str) -> list[float]:
     except Exception:
         pass
     return _hash_embed(text_in)
+
+
+def embed_texts(texts: list[str]) -> tuple[str, list[list[float]]]:
+    """(model name, one vector per text). Unlike embed_text this raises when the provider
+    fails: vectors of different models are not comparable, so they must not be mixed."""
+    if key := os.environ.get("VOYAGE_API_KEY"):
+        url, model = "https://api.voyageai.com/v1/embeddings", "voyage-3-lite"
+    elif key := os.environ.get("OPENAI_API_KEY"):
+        url, model = "https://api.openai.com/v1/embeddings", "text-embedding-3-small"
+    else:
+        return "hash", [_hash_embed(" ".join(re.findall(r"\w+", t))) for t in texts]
+    r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json={"model": model, "input": texts}, timeout=30)
+    r.raise_for_status()
+    rows = sorted(r.json()["data"], key=lambda d: d["index"])
+    if len(rows) != len(texts):
+        raise ValueError("The embedding provider returned an unexpected number of vectors")
+    return model, [_fit(d["embedding"]) for d in rows]
 
 
 def _fit(vec: list[float]) -> list[float]:
