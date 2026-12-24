@@ -4,14 +4,18 @@ import asyncio
 import re
 import socket
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
+from curl_cffi import CurlOpt
+from curl_cffi.requests import AsyncSession, Session
+from curl_cffi.requests.exceptions import ConnectionError
 import pytest
 from fastapi.testclient import TestClient
 
-from test_scraper import DAY1, Store, clean, product, run, schema  # noqa: F401  (fixtures)
+from test_scraper import DAY1, Store, clean, product, response_for, run, schema  # noqa: F401  (fixtures)
 from test_signals import no_watchlists  # noqa: F401
 
 import digest_email
@@ -127,13 +131,15 @@ def test_roles_and_removal(mail):
 
 def shops(monkeypatch, store):
     """Every host is this store to the validator."""
-    def respond(request):
+    async def respond(client, url, *, content_callback, **kwargs):
         if isinstance(store, Exception):
             raise store
-        return store(request)
-    client = httpx.AsyncClient
+        response = store(SimpleNamespace(url=urlsplit(url), params={}, headers=client.headers))
+        content_callback(response.content)
+        return response
+
     monkeypatch.setattr(discovery, "_public_ip", AsyncMock(return_value="1.1.1.1"))
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(AsyncSession, "get", respond)
 
 
 def test_add_collect_and_remove_a_store(monkeypatch, run):
@@ -174,15 +180,15 @@ def test_add_collect_and_remove_a_store(monkeypatch, run):
 
 
 @pytest.mark.parametrize("store,reason", [
-    (Store(httpx.Response(404)), "Shopify"),
-    (Store(httpx.Response(200, text="<html>")), "Shopify"),
-    (Store(httpx.Response(403)), "blocks"),
-    (Store(httpx.Response(429)), "reach"),
+    (Store(response_for(404)), "Shopify"),
+    (Store(response_for(200, text="<html>")), "Shopify"),
+    (Store(response_for(403)), "blocks"),
+    (Store(response_for(429)), "reach"),
     (Store([]), "no public products"),
     (Store([product(1)], robots="User-agent: *\nDisallow: /products.json"), "allow"),
     (Store([product(1)], robots="User-agent: *\nCrawl-delay: 9999"), "allow"),
-    (Store(httpx.Response(503)), "reach"),
-    (httpx.ConnectError("down"), "reach"),
+    (Store(response_for(503)), "reach"),
+    (ConnectionError("down"), "reach"),
 ])
 def test_untrackable_stores(monkeypatch, store, reason):
     a = signup()
@@ -229,14 +235,36 @@ def test_any_page_identifies_the_store(monkeypatch, url, identity):
 def test_connects_to_the_address_it_checked(monkeypatch):
     seen = []
 
-    def respond(self, request):
-        seen.append((request.url.host, request.headers["host"], request.extensions["sni_hostname"]))
-        return httpx.Response(302, headers={"location": "/next"}) if len(seen) == 1 else httpx.Response(200)
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    def respond(client, url, **kwargs):
+        assert client.impersonate == "chrome" and not client.allow_redirects
+        seen.append((url, client.curl_options[CurlOpt.RESOLVE]))
+        response = response_for(302, headers={"location": "/next"}) if len(seen) == 1 else response_for(200)
+        response.url = url
+        return response
+
+    monkeypatch.setattr(Session, "get", respond)
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("8.8.8.8", 0))])
     with scraper._new_client() as client:
         assert str(client.get("https://store.example").url) == "https://store.example/next"
-    assert seen == [("8.8.8.8", "store.example", "store.example")] * 2
+    assert seen == [("https://store.example" + path, ["store.example:443:8.8.8.8"])
+                    for path in ("", "/next")]
+
+
+def test_redirect_to_private_address_is_blocked(monkeypatch):
+    def resolve(host, *args, **kwargs):
+        address = "8.8.8.8" if host == "store.example" else "127.0.0.1"
+        return [(0, 0, 0, "", (address, 0))]
+
+    def redirect(client, url, **kwargs):
+        assert url == "https://store.example"
+        response = response_for(302, headers={"location": "https://internal.example/"})
+        response.url = url
+        return response
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(Session, "get", redirect)
+    with scraper._new_client() as client, pytest.raises(scraper.ForbiddenAddress):
+        client.get("https://store.example")
 
 
 def test_viewers_only_read(mail):

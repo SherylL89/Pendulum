@@ -98,7 +98,7 @@ collection is logged and leaves the previous prices in place.
 | Image tagging (Find Similar upload) | Claude vision | `ANTHROPIC_API_KEY` |
 | [Trend reports](#trend-reports) with verified figures | Claude with read-only tools, else fixed rules | `ANTHROPIC_API_KEY` |
 | Vector similarity search | pgvector + Voyage/OpenAI embeddings | `VECTOR_DATABASE_URL`, `VOYAGE_API_KEY` |
-| Daily collection (Shopify `/products.json`, v2 schema) | httpx, no AI | `SCRAPE_SOURCES` |
+| Daily collection (Shopify `/products.json`, v2 schema) | `curl_cffi`, no AI | `SCRAPE_SOURCES` |
 | Product normalization (category, material, color, print) after collection | Claude, else retryable keyword rules | `ANTHROPIC_API_KEY` |
 | Newsletter inbox ingestion + classification | IMAP + Claude | `IMAP_HOST/USER/PASSWORD` |
 | Product images | Cloudflare R2 | `R2_*` |
