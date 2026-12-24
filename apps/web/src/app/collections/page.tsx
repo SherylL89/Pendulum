@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useApi } from "@/lib/useApi";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, post, type ProductT } from "@/lib/api";
+import { post, type ProductT } from "@/lib/api";
+import { useCurrentUser } from "@/lib/auth";
 import ProductCard from "@/components/ProductCard";
 
 type Coll = { id: number; name: string; count: number; shared_with: number[]; products: ProductT[] };
@@ -10,16 +12,13 @@ type Member = { id: number; name: string; email: string; role: string };
 
 export default function Collections() {
   const router = useRouter();
-  const [colls, setColls] = useState<Coll[]>([]);
-  const [team, setTeam] = useState<Member[]>([]);
+  const { data: colls, failed, reload: load } = useApi<Coll[]>("/collections");
+  const { data: team = [], failed: teamFailed } = useApi<Member[]>("/team");
   const [selected, setSelected] = useState<number[]>([]);
   const [shareFor, setShareFor] = useState<Coll | null>(null);
 
-  const load = () => api<Coll[]>("/collections", "collections").then(setColls);
-  useEffect(() => {
-    load();
-    api<Member[]>("/team", "team").then(setTeam);
-  }, []);
+  if (failed || teamFailed) return <p role="alert">Unable to load data.</p>;
+  if (!colls) return <p>Loading…</p>;
 
   const toggle = (id: number) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length < 6 ? [...s, id] : s));
@@ -87,13 +86,14 @@ export default function Collections() {
 function ShareModal({ coll, team, onShare, onClose }: {
   coll: Coll; team: Member[]; onShare: (ids: number[]) => void; onClose: () => void;
 }) {
+  const user = useCurrentUser();
   const [ids, setIds] = useState<number[]>(coll.shared_with);
   return (
     <div className="fixed inset-0 bg-ink/40 grid place-items-center p-8 z-50" onClick={onClose}>
       <div className="card max-w-md w-full p-6" onClick={(e) => e.stopPropagation()}>
         <h2 className="font-semibold text-lg mb-4">Share “{coll.name}” with team members</h2>
         <div className="space-y-2 mb-6 max-h-72 overflow-auto">
-          {team.filter((m) => m.role !== "admin").map((m) => (
+          {team.filter((m) => m.id !== user.id).map((m) => (
             <label key={m.id} className="flex items-center gap-3 cursor-pointer">
               <input
                 type="checkbox"

@@ -3,27 +3,48 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { API_BASE } from "@/lib/api";
+import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import Logo from "./Logo";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard" },
+  { href: "/signals", label: "Signals" },
+  { href: "/watchlists", label: "Watchlists" },
+  { href: "/reports", label: "Reports" },
   { href: "/performance", label: "Performance" },
+  { href: "/benchmark", label: "Benchmark" },
   { href: "/collections", label: "Collection" },
-  { href: "/newsletter", label: "Newsletter Tracking", badgeKey: "unread" },
+  { href: "/newsletters", label: "Newsletters", badgeKey: "unread" },
   { href: "/trends", label: "Trend Report" },
-  { href: "/find-similar", label: "Find Similar" },
+  { href: "/calibration", label: "Calibration" },
+  { href: "/settings/store", label: "Shopify store" },
   { href: "/team", label: "Team" },
+  { href: "/settings", label: "Settings" },
+  { href: "/settings/billing", label: "Billing" },
 ];
 
 export default function Sidebar() {
+  const { user, logout } = useAuth();
   const path = usePathname();
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const clear = () => { controller.abort(); setConnected(false); };
+    window.addEventListener("store-change", clear);
+    api<{ connected: boolean }>("/store/status", { signal: controller.signal })
+      .then(d => { if (!controller.signal.aborted) setConnected(d.connected); })
+      .catch(() => { if (!controller.signal.aborted) setConnected(false); });
+    return () => { controller.abort(); window.removeEventListener("store-change", clear); };
+  }, [path]);
   const [unread, setUnread] = useState(0);
   useEffect(() => {
-    fetch(`${API_BASE}/newsletters/unread-count`)
-      .then((r) => r.json())
+    const refresh = () => api<{ count: number }>("/newsletters/unread-count")
       .then((d) => setUnread(d.count))
       .catch(() => setUnread(0));
+    refresh();
+    window.addEventListener("newsletter-read", refresh);
+    return () => window.removeEventListener("newsletter-read", refresh);
   }, [path]);
   if (path === "/onboarding") return null;
   return (
@@ -32,8 +53,8 @@ export default function Sidebar() {
         <Logo className="text-2xl" />
       </Link>
       <nav className="px-6 py-6 space-y-1">
-        {NAV.map((n) => {
-          const active = path.startsWith(n.href);
+        {NAV.filter(n => connected || n.href !== "/calibration").map((n) => {
+          const active = n.href === "/settings" ? path === n.href : path.startsWith(n.href);
           const badge = n.badgeKey === "unread" ? unread : 0;
           return (
             <Link
@@ -53,7 +74,10 @@ export default function Sidebar() {
           );
         })}
       </nav>
-      <div className="mt-auto px-6 py-5 text-xs text-ink/40">
+      <div className="mt-auto px-6 py-5 text-sm space-y-2">
+        <div className="font-bold truncate">{user.name}</div>
+        <div className="text-ink/60 truncate" title={user.email}>{user.email}</div>
+        <button className="block underline" onClick={logout}>Log out</button>
         <Link href="/onboarding" className="underline hover:text-ink">Redo setup</Link>
       </div>
     </aside>

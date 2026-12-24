@@ -1,10 +1,11 @@
-"""Seed the database with realistic sample data for every screen."""
+"""Seed the v1 tables with sample data. The dashboard, products and signals read v2 tables,
+which only `python -m cli collect` fills."""
 
 import random
 from datetime import datetime, timedelta
 
-from db import Base, SessionLocal, engine
-from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
+from db import SessionLocal
+from models import Collection, Newsletter, Preference, PricePoint, Product, Review, ScrapeRun, TrendReport, User
 
 random.seed(42)
 
@@ -41,22 +42,18 @@ NL_SUBJECTS = [
 
 def run(reset: bool = False):
     """Safe by default: refuses to wipe a database that already has data.
-    Use `python seed.py --reset` to force a full reseed (destroys scraped history!)."""
-    import migrate
-
-    Base.metadata.create_all(engine)
-    migrate.run()  # existing databases may predate newer columns
-    db = SessionLocal()
+    Use `python seed.py --reset` to force a full reseed (destroys scraped v1 history!).
+    Requires `alembic upgrade head` first. Only v1 tables are ever touched."""
+    db = SessionLocal(tenant_id=1)
     existing = db.query(Product).count()
     if existing and not reset:
         print(f"Database already has {existing} products — skipping seed. Use --reset to wipe and reseed.")
         db.close()
         return
     if reset:
-        db.close()
-        Base.metadata.drop_all(engine)
-        Base.metadata.create_all(engine)
-        db = SessionLocal()
+        for model in (PricePoint, Review, Collection, Preference, Product, User,
+                      Newsletter, ScrapeRun, TrendReport):  # children before parents
+            db.query(model).delete()
 
     admin = User(name="Yiren Xu", email="yiren@pendulum.com", role="admin")
     members = [User(name=n, email=e) for n, e in [
@@ -106,10 +103,10 @@ def run(reset: bool = False):
 
     db.add_all([
         Collection(name="Bags", owner_id=admin.id,
-                   product_ids=[p.id for p in products if "Bag" in p.category][:22],
+                   v1_product_ids=[p.id for p in products if "Bag" in p.category][:22],
                    shared_with=[members[0].id]),
         Collection(name="Shoes", owner_id=admin.id,
-                   product_ids=[p.id for p in products if "Shoes" in p.category][:5]),
+                   v1_product_ids=[p.id for p in products if "Shoes" in p.category][:5]),
     ])
 
     now = datetime.utcnow()
@@ -128,7 +125,7 @@ def run(reset: bool = False):
                 title=f"Dior Fashion Show 2026 — Look {i + 1}" if kind == "industry" else f"TikTok Micro-trend #{i + 1}",
                 kind=kind, season=season,
                 summary="Sculptural silhouettes and acid accents dominate.",
-                body="Report body. Generate live reports via POST /trends/generate.",
+                body="Report body. Generate live reports via POST /reports/generate.",
             ))
 
     db.commit()

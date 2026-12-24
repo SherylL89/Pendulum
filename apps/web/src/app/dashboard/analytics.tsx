@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { API_BASE } from "@/lib/api";
+import { type ProductT } from "@/lib/api";
+import { formatPrice, TYPE_LABEL } from "@/lib/signals";
+import { useApi } from "@/lib/useApi";
+import { Price } from "@/components/Price";
+import { ConfidenceChip } from "@/components/SignalEvidence";
 import Swatch from "@/components/Swatch";
 
 // Brand-led palette: indigo first, then complementary tones for multi-series charts.
 const PALETTE = ["#4633E8", "#2DD4BF", "#FB7185", "#FBBF24", "#8B5CF6", "#64748B"];
 
 const COLOR_HEX: Record<string, string> = {
-  black: "#141414", white: "#f5f5f4", ivory: "#f6f1e7", "off White": "#f3efe6",
+  black: "#141414", white: "#f5f5f4", ivory: "#f6f1e7", "off white": "#f3efe6",
   beige: "#e3d5c0", brown: "#7c5b3f", tan: "#c39a6b", camel: "#c19a6b",
   red: "#c62828", burgundy: "#6d1f2d", pink: "#f2a2b8", orange: "#ef7c34",
   yellow: "#f2c94c", butter: "#f4e2a1", green: "#3f7d55", blue: "#3a6ea5",
@@ -23,41 +26,29 @@ const hexFor = (name: string) =>
   COLOR_HEX[Object.keys(COLOR_HEX).find((k) => name?.toLowerCase().includes(k)) ?? ""] ??
   "#cbd5e1";
 
-type Share = { name: string; count: number; pct: number; qoq?: number | null; change?: number | null };
-type Box = { brand: string; count: number; min: number; q1: number; median: number; q3: number; max: number };
-type Seller = {
-  id: number; name: string; brand: string; price: number; image_url: string;
-  image_hue: number; change_pct: number; demand_score: number; sold_out_ratio: number;
-};
+type Share = { name: string; count: number; pct: number; change?: number | null };
+type Box = { brand: string; currency: string | null; count: number; min: number; q1: number; median: number; q3: number; max: number };
 type Analytics = {
   total: number; assortment: Share[]; colors: Share[]; sizes: Share[]; materials: Share[];
   styles: Share[]; prints: Share[]; price_range: Box[]; promotion: { tier: string; count: number; pct: number }[];
-  best_sellers: Seller[]; enriched_pct: number;
+  in_demand: ProductT[]; enriched_pct: number;
 };
 
 export default function DashboardAnalytics({ category }: { category?: string }) {
-  const [d, setD] = useState<Analytics | null>(null);
-  const [err, setErr] = useState(false);
+  const { data: d, failed } = useApi<Analytics>(
+    `/dashboard/analytics${category ? `?category=${encodeURIComponent(category)}` : ""}`);
 
-  useEffect(() => {
-    const q = category ? `?category=${encodeURIComponent(category)}` : "";
-    fetch(`${API_BASE}/dashboard/analytics${q}`)
-      .then((r) => r.json())
-      .then(setD)
-      .catch(() => setErr(true));
-  }, [category]);
-
-  if (err) return <Empty msg="Analytics unavailable — is the API reachable?" />;
+  if (failed) return <Empty msg="Unable to load analytics." />;
   if (!d) return <SkeletonGrid />;
-  if (!d.total) return <Empty msg="No products yet. Hit ⟳ Refresh data to ingest your sources." />;
+  if (!d.total) return <Empty msg="No products yet. Check back after the next successful collection." />;
 
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card title="Product Assortment" hint="Share of catalog by subcategory">
+        <Card title="Product Assortment" hint="Share of products by category">
           <Assortment rows={d.assortment} />
         </Card>
-        <Card title="Color" hint="Share of colorways across the catalog">
+        <Card title="Color" hint="Share of products by color">
           <Colors rows={d.colors} />
         </Card>
       </div>
@@ -74,8 +65,8 @@ export default function DashboardAnalytics({ category }: { category?: string }) 
         </Card>
       </div>
 
-      <Card title="Best Sellers" hint="Inferred demand — sold-out rate + brand merchandising rank. Not sales data.">
-        <BestSellers rows={d.best_sellers} />
+      <Card title="Products in demand" hint="Inferred from sizes selling out and coming back. Not sales data.">
+        <InDemand rows={d.in_demand} />
       </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -92,7 +83,7 @@ export default function DashboardAnalytics({ category }: { category?: string }) 
 
       {d.enriched_pct < 100 && (
         <p className="text-xs text-ink/40">
-          {d.enriched_pct}% of products classified for style/material/print — run <code>POST /admin/enrich</code> to complete.
+          {d.enriched_pct}% of products are classified by AI. The rest use keyword rules, which are less precise.
         </p>
       )}
     </div>
@@ -152,9 +143,9 @@ function Assortment({ rows }: { rows: Share[] }) {
             <span className="h-2.5 w-2.5 rounded-sm shrink-0" style={{ background: PALETTE[i % PALETTE.length] }} />
             <span className="truncate flex-1">{r.name}</span>
             <span className="font-semibold tabular-nums">{r.pct}%</span>
-            {r.qoq != null && (
-              <span className={`text-xs tabular-nums w-14 text-right ${r.qoq >= 0 ? "delta-up" : "delta-down"}`}>
-                {r.qoq >= 0 ? "↑" : "↓"} {Math.abs(r.qoq)}%
+            {r.change != null && (
+              <span className={`text-xs tabular-nums w-14 text-right ${r.change >= 0 ? "delta-up" : "delta-down"}`}>
+                {r.change >= 0 ? "↑" : "↓"} {Math.abs(r.change)}%
               </span>
             )}
           </li>
@@ -226,26 +217,21 @@ function RankedList({ rows }: { rows: Share[] }) {
   );
 }
 
-function BestSellers({ rows }: { rows: Seller[] }) {
-  if (!rows.length) return <NoData />;
+function InDemand({ rows }: { rows: ProductT[] }) {
+  if (!rows.length) return <p className="text-sm text-ink/60 py-8 text-center">No demand signals in the last 14 days</p>;
   return (
     <div className="flex gap-4 overflow-x-auto pb-2 -mx-1 px-1">
       {rows.map((p) => (
         <Link key={p.id} href={`/product/${p.id}`} className="w-44 shrink-0 group">
-          <div className="relative">
-            <Swatch hue={p.image_hue} src={p.image_url} className="aspect-[4/5] w-full" />
-            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-accent text-white text-[11px] font-bold tabular-nums">
-              {Math.round(p.demand_score)}
-            </span>
-            {p.sold_out_ratio >= 1 && (
-              <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-ink text-white text-[10px] font-semibold">
-                Sold out
-              </span>
-            )}
-          </div>
+          <Swatch hue={(p.id * 47) % 360} src={p.image_url} className="aspect-[4/5] w-full" />
           <div className="mt-2 text-sm font-medium leading-snug line-clamp-2 group-hover:underline">{p.name}</div>
-          <div className="text-xs text-ink/50">{p.brand}</div>
-          <div className="text-sm font-semibold mt-0.5">${p.price.toLocaleString()}</div>
+          <div className="text-xs text-ink/60">{p.brand}</div>
+          <div className="text-sm font-semibold mt-0.5"><Price product={p} /></div>
+          {p.signal && (
+            <div className="mt-1 flex items-center gap-2 text-xs">
+              {TYPE_LABEL[p.signal.signal_type]} <ConfidenceChip value={p.signal.confidence} />
+            </div>
+          )}
         </Link>
       ))}
     </div>
@@ -282,6 +268,16 @@ function SharePie({ rows }: { rows: Share[] }) {
 /** Box plot — Recharts has no native box, so this maps the five-number summary to a scaled row. */
 function BoxPlot({ rows }: { rows: Box[] }) {
   if (!rows.length) return <NoData />;
+  // Prices in different currencies cannot share a scale.
+  const currencies = Array.from(new Set(rows.map((r) => r.currency)));
+  return (
+    <div className="space-y-6">
+      {currencies.map((c) => <BoxScale key={c} rows={rows.filter((r) => r.currency === c)} currency={c} />)}
+    </div>
+  );
+}
+
+function BoxScale({ rows, currency }: { rows: Box[]; currency: string | null }) {
   const lo = Math.min(...rows.map((r) => r.min));
   const hi = Math.max(...rows.map((r) => r.max));
   const span = hi - lo || 1;
@@ -290,10 +286,10 @@ function BoxPlot({ rows }: { rows: Box[] }) {
   return (
     <div className="space-y-4">
       {rows.map((r) => (
-        <div key={r.brand}>
+        <div key={`${r.brand}-${r.currency}`}>
           <div className="flex justify-between text-xs mb-1.5">
             <span className="font-medium truncate pr-2">{r.brand}</span>
-            <span className="text-ink/40 tabular-nums">${r.median.toLocaleString()} med</span>
+            <span className="text-ink/40 tabular-nums">median {formatPrice(r.median, r.currency)}</span>
           </div>
           <div className="relative h-6">
             {/* whisker */}
@@ -308,8 +304,8 @@ function BoxPlot({ rows }: { rows: Box[] }) {
         </div>
       ))}
       <div className="flex justify-between text-[11px] text-ink/40 tabular-nums pt-1 border-t border-ink/5">
-        <span>${lo.toLocaleString()}</span>
-        <span>${hi.toLocaleString()}</span>
+        <span>{formatPrice(lo, currency)}</span>
+        <span>{formatPrice(hi, currency)}</span>
       </div>
     </div>
   );

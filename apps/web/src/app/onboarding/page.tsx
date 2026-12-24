@@ -1,164 +1,125 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { FormEvent, useState } from "react";
 import Logo from "@/components/Logo";
+import UpgradePrompt from "@/components/UpgradePrompt";
+import { api, json, PlanLimitError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { useApi } from "@/lib/useApi";
 
-const STEPS = ["Basic Information", "Research Preference", "Competitor & Inspirational Brands", "Price"];
-const CATEGORIES: Record<string, string[]> = {
-  Man: ["Tops", "Pants", "Jeans", "Cardigans & Sweaters"],
-  Woman: ["Dresses", "Tops", "Shirts & Blouses", "Pants", "Jeans", "Cardigans & Sweaters", "Accessories - Bags", "Accessories - Jewelry"],
-  Kid: ["Dresses", "Tops", "Shirts & Blouses", "Pants", "Jeans"],
-};
-const BRAND_SUGGESTIONS = ["H&M", "Zara", "&Other Stories", "COS", "OffWhite", "Balenciaga", "Macys", "Saks off Fifth"];
-const TIERS = ["Couture", "Luxury", "Bridge", "High Street", "Fast Fashion", "Off Price"];
+// The categories products are normalized to (CATEGORIES in apps/api/enrich.py).
+const CATEGORIES = [
+  "Dresses", "Tops", "Knitwear", "Outerwear", "Pants", "Jeans", "Skirts", "Shorts", "Jumpsuits",
+  "Suits & Sets", "Swimwear", "Activewear", "Lingerie & Sleepwear", "Shoes", "Bags", "Jewelry", "Accessories",
+];
+
+const STEPS = ["Company", "Competitors", "Categories", "What’s next"];
+type Setup = { company: string; urls: string[]; categories: string[]; step: number };
 
 export default function Onboarding() {
+  const { data, failed, reload } = useApi<Setup>("/onboarding");
+  if (failed) return <main className="text-center p-10">
+    <p role="alert">We couldn’t load your setup.</p>
+    <button className="btn mt-4" onClick={reload}>Retry</button>
+  </main>;
+  return data ? <SetupForm initial={data} /> : <p className="p-10">Loading setup…</p>;
+}
+
+function SetupForm({ initial }: { initial: Setup }) {
   const router = useRouter();
-  const [step, setStep] = useState(0);
-  const [info, setInfo] = useState({ first: "", last: "", company: "", role: "", email: "", phone: "" });
-  const [cats, setCats] = useState<string[]>([]);
-  const [competitors, setCompetitors] = useState<string[]>([]);
-  const [inspirations, setInspirations] = useState<string[]>([]);
-  const [tier, setTier] = useState("High Street");
+  const { user, logout } = useAuth();
+  const [step, setStep] = useState(initial.step === 5 ? 1 : initial.step);
+  const [company, setCompany] = useState(initial.company);
+  const [stores, setStores] = useState(initial.urls.join("\n"));
+  const [categories, setCategories] = useState(initial.categories.filter(c => CATEGORIES.includes(c)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [limit, setLimit] = useState("");
 
-  const toggleCat = (c: string) =>
-    setCats((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : prev.length < 3 ? [...prev, c] : prev));
-
-  const toggle = (list: string[], set: (v: string[]) => void, v: string) =>
-    set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
-
-  function finish() {
-    // v1: preferences are seeded server-side; a PUT /preferences endpoint is the natural next step.
-    router.push("/dashboard");
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLimit("");
+    const urls = stores.trim().split(/\s+/).filter(Boolean);
+    if (step === 1 && !company.trim()) return setError("Enter your company name.");
+    if (step === 2 && urls.some(url => !/^https?:\/\//i.test(url))) {
+      return setError("Enter store URLs beginning with https:// or http://.");
+    }
+    if (step === 3 && !categories.length) return setError("Choose at least one category.");
+    const path = ["company", "competitors", "categories", "complete"][step - 1];
+    const body = [{ company: company.trim() }, { urls }, { categories }, {}][step - 1];
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ step: number; urls?: string[] }>(`/onboarding/${path}`, json(body, "PUT"));
+      if (result.urls) setStores(result.urls.join("\n"));
+      if (result.step === 5) router.replace("/dashboard");
+      else setStep(result.step);
+    } catch (err) {
+      if (err instanceof PlanLimitError) setLimit(err.message);
+      else setError(err instanceof Error ? err.message : "Unable to save. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  return (
-    <div className="min-h-screen bg-paper">
-      <header className="bg-ink py-4 grid place-items-center">
-        <Logo className="text-2xl" light />
-      </header>
-      <div className="max-w-3xl mx-auto px-6 py-10 space-y-10">
-        {/* chevron progress */}
-        <div className="flex">
-          {STEPS.map((s, i) => (
-            <div
-              key={s}
-              className={`flex-1 text-center text-xs sm:text-sm px-2 py-3 border ${
-                i === step ? "bg-ink text-white border-ink font-semibold" : "bg-white border-ink/15 text-ink/50"
-              } ${i === 0 ? "rounded-l-lg" : ""} ${i === STEPS.length - 1 ? "rounded-r-lg" : ""}`}
-            >
-              {s}
-            </div>
-          ))}
-        </div>
-
-        {step === 0 && (
-          <div className="space-y-4 max-w-md mx-auto">
-            <h1 className="text-center text-lg">Please enter your basic information.</h1>
-            {(
-              [["first", "First name"], ["last", "Last name"], ["company", "Company name"], ["role", "Role at company"], ["email", "Email"], ["phone", "Phone"]] as const
-            ).map(([k, label]) => (
-              <label key={k} className="block">
-                <span className="text-sm text-ink/60">{label}</span>
-                <input
-                  value={info[k]}
-                  onChange={(e) => setInfo({ ...info, [k]: e.target.value })}
-                  className="mt-1 w-full border border-ink/15 rounded-lg px-3 py-2 bg-white"
-                />
-              </label>
-            ))}
-          </div>
-        )}
-
-        {step === 1 && (
-          <div>
-            <h1 className="text-center text-lg mb-6">
-              Select the product categories (max 3) you want research on. <b>{cats.length}/3</b>
-            </h1>
-            <div className="grid grid-cols-3 gap-8">
-              {Object.entries(CATEGORIES).map(([group, items]) => (
-                <div key={group}>
-                  <div className="font-semibold border-b border-ink pb-2 mb-3 uppercase text-sm tracking-wide">{group}</div>
-                  <div className="space-y-2">
-                    {items.map((c) => {
-                      const id = `${group} - ${c}`;
-                      return (
-                        <label key={id} className="flex items-center gap-2 text-sm cursor-pointer">
-                          <input type="checkbox" checked={cats.includes(id)} onChange={() => toggleCat(id)} className="accent-ink" />
-                          {c}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="space-y-8">
-            {([["Enter your competitors", competitors, setCompetitors], ["Enter your inspirational brands & retailers", inspirations, setInspirations]] as const).map(
-              ([title, list, set]) => (
-                <div key={title}>
-                  <h2 className="text-center text-lg mb-4">{title}</h2>
-                  <div className="min-h-14 border border-ink/15 rounded-lg bg-white p-3 flex flex-wrap gap-2 mb-3">
-                    {list.length === 0 && <span className="text-ink/30 text-sm">Pick from suggestions below</span>}
-                    {list.map((b) => (
-                      <span key={b} className="chip">
-                        {b}
-                        <button onClick={() => toggle(list, set as (v: string[]) => void, b)} className="ml-1 text-ink/40 hover:text-ink">×</button>
-                      </span>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {BRAND_SUGGESTIONS.map((b) => (
-                      <button
-                        key={b}
-                        onClick={() => toggle(list, set as (v: string[]) => void, b)}
-                        className={`chip hover:border-ink ${list.includes(b) ? "bg-ink text-white border-ink" : ""}`}
-                      >
-                        {b}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )
-            )}
-            <label className="flex items-center gap-2 text-sm justify-center">
-              <input type="checkbox" onChange={(e) => e.target.checked && setInspirations([...competitors])} className="accent-ink" />
-              Same as competitors
+  return <main>
+    <header className="bg-ink py-5 text-center"><Logo className="text-2xl" light /></header>
+    <div className="max-w-3xl mx-auto px-5 py-10 space-y-6">
+      <ol className="flex gap-2">
+        {STEPS.map((label, i) => <li key={label} aria-current={step === i + 1 ? "step" : undefined}
+          className={`flex-1 border-t-4 pt-2 text-xs sm:text-sm ${step > i ? "border-accent font-bold" : "border-ink/10 text-ink/60"}`}>
+          {i + 1}. {label}
+        </li>)}
+      </ol>
+      <form className="card p-6 sm:p-9 space-y-6" onSubmit={save}>
+        <h1 className="font-display text-3xl font-bold">{STEPS[step - 1]}</h1>
+        <fieldset disabled={busy} className="space-y-4">
+          {step === 1 && <>
+            <p className="text-ink/60 break-all">Signed in as {user.email}</p>
+            <label className="block font-semibold">Company name
+              <input className="field" required maxLength={120} autoComplete="organization"
+                value={company} onChange={e => setCompany(e.target.value)} />
             </label>
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="max-w-xs mx-auto space-y-4">
-            <h1 className="text-center text-lg mb-6">Select your market price tier</h1>
-            {TIERS.map((t) => (
-              <label key={t} className="flex items-center gap-3 cursor-pointer">
-                <input type="radio" name="tier" checked={tier === t} onChange={() => setTier(t)} className="accent-ink" />
-                <span className={tier === t ? "font-semibold" : ""}>{t}</span>
-              </label>
-            ))}
-          </div>
-        )}
-
-        <div className="flex justify-between pt-6 border-t border-ink/10">
-          <button onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0} className="btn disabled:opacity-30">
-            Previous
-          </button>
-          {step < 3 ? (
-            <div className="flex gap-3">
-              <button onClick={() => setStep(step + 1)} className="text-sm text-ink/40 self-center hover:text-ink">Skip</button>
-              <button onClick={() => setStep(step + 1)} className="btn-accent">Next</button>
+          </>}
+          {step === 2 && <>
+            <label className="block font-semibold">Competitor store URLs
+              <textarea className="field text-sm" rows={6} value={stores} placeholder="https://store.example.com"
+                onChange={e => setStores(e.target.value)} />
+            </label>
+            <p className="text-sm text-ink/70">Enter one URL per line. We’ll check each store against our supported Shopify sources and save your watchlist. Leave blank to continue without competitors.</p>
+          </>}
+          {step === 3 && <>
+            <p>Choose up to three categories for your dashboard.</p>
+            <div className="grid sm:grid-cols-3 gap-3">
+              {CATEGORIES.map(item => {
+                const checked = categories.includes(item);
+                return <label key={item} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={checked} disabled={!checked && categories.length >= 3}
+                    className="accent-accent" onChange={() => setCategories(checked
+                      ? categories.filter(c => c !== item) : [...categories, item])} />
+                  {item}
+                </label>;
+              })}
             </div>
-          ) : (
-            <button onClick={finish} className="btn-accent">Finish — you're all set 🎉</button>
-          )}
+          </>}
+          {step === 4 && <>
+            {!stores && <p>Add a supported store in setup to start tracking competitors.</p>}
+            <p><strong>Tomorrow</strong>, after the first successful collection, you’ll see a baseline of products and prices for your tracked stores.</p>
+            <p><strong>In two weeks</strong>, daily observations will let you compare price changes, new arrivals and availability over time.</p>
+          </>}
+        </fieldset>
+        {limit && <UpgradePrompt message={limit} />}
+        {error && <p role="alert" className="text-sm text-red-700 break-words">{error}</p>}
+        <div className="flex justify-between gap-3">
+          {step > 1 && <button type="button" className="btn" disabled={busy}
+            onClick={() => { setError(""); setLimit(""); setStep(step - 1); }}>Back</button>}
+          <button disabled={busy} className="btn-accent ml-auto disabled:opacity-50">
+            {busy ? "Saving…" : step === 4 ? "Go to dashboard" : step === 2 && stores.trim() ? "Check and save stores" : "Save and continue"}
+          </button>
         </div>
-      </div>
+      </form>
+      <button className="text-sm underline" onClick={logout}>Log out</button>
     </div>
-  );
+  </main>;
 }

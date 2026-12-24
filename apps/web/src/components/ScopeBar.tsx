@@ -3,17 +3,14 @@
 export default function ScopeBar({
   categories,
   competitors,
-  priceTier,
 }: {
   categories: string[];
   competitors: string[];
-  priceTier: string;
 }) {
   return (
     <div className="card px-5 py-4 flex flex-wrap gap-x-10 gap-y-3 items-start">
       <Scope label="Category" values={categories} />
-      <Scope label="Brand & Retail" values={competitors} />
-      <Scope label="Market" values={[priceTier]} />
+      <Scope label="Competitors" values={competitors.map((url) => url.replace(/^https?:\/\//, ""))} />
       <a href="/onboarding" className="ml-auto text-sm font-medium text-accentDark hover:underline">
         Change setting
       </a>

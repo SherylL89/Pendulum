@@ -1,44 +1,62 @@
 "use client";
 
+import { useApi } from "@/lib/useApi";
+import Link from "next/link";
 import { useEffect, useState } from "react";
-import { api, post, type ProductT } from "@/lib/api";
+import { api, json, type ProductT, type Tracking } from "@/lib/api";
 import ProductCard from "@/components/ProductCard";
 
+const PAGE = 60;
 const SORTS = [
-  { key: "sales", label: "Sales ranking" },
-  { key: "review", label: "Review ranking" },
+  { key: "demand", label: "Strongest demand signal" },
   { key: "newest", label: "Newest arrival" },
+  { key: "markdown", label: "Largest markdown" },
 ];
 
-const COLORS = ["Black", "Brown", "Beige", "Blue", "Green", "Gold"];
-const MATERIALS = ["Leather", "Cotton", "Velvet", "Wool", "Linen"];
+const COLORS = ["Black", "White", "Beige", "Brown", "Blue", "Green", "Red", "Pink"];
+const MATERIALS = ["Leather", "Cotton", "Linen", "Silk", "Wool", "Denim"];
+
+type ProductList = { tracking: Tracking; total: number; categories: string[]; brands: string[]; items: ProductT[] };
 
 export default function Performance() {
-  const [sort, setSort] = useState("sales");
+  const [sort, setSort] = useState("demand");
   const [category, setCategory] = useState<string>("");
+  const [brand, setBrand] = useState("");
   const [color, setColor] = useState("");
   const [material, setMaterial] = useState("");
   const [priceMax, setPriceMax] = useState("");
   const [showFilters, setShowFilters] = useState(false);
-  const [products, setProducts] = useState<ProductT[]>([]);
+
   const [toast, setToast] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [choices, setChoices] = useState<{ categories: string[]; brands: string[] }>({ categories: [], brands: [] });
 
+  const q = new URLSearchParams();
+  if (category) q.set("category", category);
+  if (brand) q.set("brand", brand);
+  if (color) q.set("color", color);
+  if (material) q.set("material", material);
+  if (priceMax) q.set("price_max", priceMax);
+  q.set("sort", sort);
+  q.set("limit", String(PAGE));
+  q.set("offset", String(offset));
+  const { data, failed } = useApi<ProductList>(`/products?${q}`);
+  useEffect(() => setOffset(0), [sort, category, brand, color, material, priceMax]);
+  // Kept while the next list loads, so the selects do not lose their options.
   useEffect(() => {
-    const q = new URLSearchParams();
-    if (category) q.set("category", category);
-    if (color) q.set("color", color);
-    if (material) q.set("material", material);
-    if (priceMax) q.set("price_max", priceMax);
-    q.set("sort", sort);
-    api<ProductT[]>(`/products?${q}`, "products").then(setProducts);
-  }, [sort, category, color, material, priceMax]);
-
-  const categories = Array.from(new Set(products.map((p) => p.category)));
+    if (data) setChoices({ categories: data.categories, brands: data.brands });
+  }, [data]);
 
   async function collect(p: ProductT) {
-    await post(`/collections/1/collect`, { product_id: p.id });
-    setToast(`Collected “${p.name}”`);
-    setTimeout(() => setToast(""), 2000);
+    try {
+      const [first] = await api<{ id: number; name: string }[]>("/collections");
+      const target = first ?? await api<{ id: number }>("/collections", json({ name: "My collection" }));
+      await api(`/collections/${target.id}/collect`, json({ product_id: p.id }));
+      setToast(`Added “${p.name}” to ${first?.name ?? "My collection"}`);
+    } catch {
+      setToast(`Could not add “${p.name}”. Please try again.`);
+    }
+    setTimeout(() => setToast(""), 3000);
   }
 
   return (
@@ -58,14 +76,24 @@ export default function Performance() {
           ))}
         </div>
         <select
+          aria-label="Category"
           value={category}
           onChange={(e) => setCategory(e.target.value)}
           className="ml-auto border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white"
         >
           <option value="">All categories</option>
-          {categories.map((c) => (
+          {choices.categories.map((c) => (
             <option key={c}>{c}</option>
           ))}
+        </select>
+        <select
+          aria-label="Brand"
+          value={brand}
+          onChange={(e) => setBrand(e.target.value)}
+          className="border border-ink/15 rounded-lg px-3 py-1.5 text-sm bg-white max-w-48"
+        >
+          <option value="">All brands</option>
+          {choices.brands.map((b) => <option key={b}>{b}</option>)}
         </select>
         <button onClick={() => setShowFilters(!showFilters)} className="btn !py-1.5">
           More filters {(color || material || priceMax) && "•"}
@@ -102,11 +130,35 @@ export default function Performance() {
         </div>
       )}
 
+      {failed && <p role="alert">Unable to load data.</p>}
+      {!data && !failed && <p>Loading…</p>}
+      {data && data.total === 0 && (
+        <div className="card p-8 text-sm">
+          {data.tracking.sources === 0 ? (
+            <p>
+              You are not tracking any stores yet.{" "}
+              <Link href="/onboarding" className="text-accentDark font-medium hover:underline">Add competitor stores</Link>
+            </p>
+          ) : data.tracking.complete_days === 0 ? (
+            <p>No complete collection of your stores yet. Check back after the next one.</p>
+          ) : (
+            <p>No products match these filters.</p>
+          )}
+        </div>
+      )}
       <div className="grid grid-cols-3 gap-4">
-        {products.map((p) => (
+        {data?.items.map((p) => (
           <ProductCard key={p.id} product={p} onCollect={() => collect(p)} />
         ))}
       </div>
+
+      {data && data.total > PAGE && (
+        <div className="flex items-center gap-3 text-sm">
+          <button disabled={offset === 0} onClick={() => setOffset(offset - PAGE)} className="btn !py-1.5 disabled:opacity-40 disabled:pointer-events-none">Previous</button>
+          <span>{offset + 1} to {offset + data.items.length} of {data.total}</span>
+          <button disabled={offset + PAGE >= data.total} onClick={() => setOffset(offset + PAGE)} className="btn !py-1.5 disabled:opacity-40 disabled:pointer-events-none">Next</button>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-6 right-6 bg-ink text-white px-4 py-2 rounded-lg text-sm shadow-lg">{toast}</div>

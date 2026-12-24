@@ -1,25 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { API_BASE, api, post } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import Link from "next/link";
+import { useState } from "react";
+import PdfButton from "@/components/PdfButton";
 
 type Report = { id: number; title: string; kind: string; season: string; summary: string; body: string };
 
 export default function Trends() {
   const [tab, setTab] = useState<"industry" | "social">("industry");
-  const [reports, setReports] = useState<Report[]>([]);
-  const [generating, setGenerating] = useState(false);
+  const { data: reports, failed } = useApi<Report[]>("/trends");
   const [open, setOpen] = useState<Report | null>(null);
 
-  const load = () => api<Report[]>("/trends", "trends").then(setReports);
-  useEffect(() => { load(); }, []);
-
-  async function generate() {
-    setGenerating(true);
-    await post("/trends/generate");
-    await load();
-    setGenerating(false);
-  }
+  if (failed) return <p role="alert">Unable to load data.</p>;
+  if (!reports) return <p>Loading…</p>;
 
   const shown = reports.filter((r) => r.kind === tab || r.season === "Generated");
 
@@ -27,9 +21,7 @@ export default function Trends() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="font-display text-4xl font-bold">Trend Inspiration</h1>
-        <button onClick={generate} disabled={generating} className="btn-accent">
-          {generating ? "Generating…" : "✦ Generate AI report"}
-        </button>
+        <Link href="/reports" className="btn-accent">✦ AI reports</Link>
       </div>
 
       <div className="flex gap-6 border-b border-ink/10 text-sm font-semibold uppercase tracking-wide">
@@ -52,9 +44,7 @@ export default function Trends() {
             <p className="text-sm text-ink/60">{r.summary}</p>
             <div className="flex items-center gap-3 mt-2">
               <button onClick={() => setOpen(r)} className="btn !px-3 !py-1.5">View detail</button>
-              <a href={`${API_BASE}/trends/${r.id}/pdf`} className="text-sm text-accentDark font-medium hover:underline">
-                ↓ PDF
-              </a>
+              <PdfButton path={`/trends/${r.id}/pdf`} />
             </div>
           </div>
         ))}

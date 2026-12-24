@@ -1,48 +1,74 @@
 import base64
-import hashlib
-import json
 import os
+from datetime import date, timedelta
+from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+import jwt
+from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 import ai
 import analytics
+import auth
+import billing
+import calibration
+import benchmark
+import catalog
+import onboarding
+import discovery
+import digest
+import digest_email
 import embeddings
 import enrich
-import jobs
-import migrate
 import newsletter_ingest
 import pdf_export
+import reports
 import scraper
-import trend_agent
-from db import Base, engine, get_db
-from models import Collection, Newsletter, Preference, PricePoint, Product, Review, TrendReport, User
+import shopify_oauth
+import signals
+import team
+import watchlists
+from db import SessionLocal, engine, get_db
+from freshness import source_freshness
+from models import (
+    Collection, LegacyProduct, Newsletter, Preference, PricePoint, ProductV2, Review, TrendReport, User, Variant,
+)
+
 
 def _startup():
-    """Boot steps are individually defensive: a schema or vector-store hiccup
-    must never stop the API from serving."""
-    for label, step in (
-        ("create_all", lambda: Base.metadata.create_all(engine)),
-        ("migrate", migrate.run),
-        ("vector schema", embeddings.ensure_schema),
-        ("scheduler", jobs.start),
-    ):
-        try:
-            step()
-        except Exception as e:
-            print(f"WARNING: startup step '{label}' failed: {e}")
+    """Alembic owns the application schema. Vector storage is optional."""
+    try:
+        embeddings.ensure_schema()
+    except Exception as e:
+        print(f"WARNING: startup step 'vector schema' failed: {e}")
 
 
 _startup()
 
 app = FastAPI(title="Pendulum API", version="0.2.0")
-_origins = os.environ.get("CORS_ORIGINS", "*").split(",")
+
+app.include_router(auth.router)
+app.include_router(shopify_oauth.router)
+app.include_router(calibration.router)
+app.include_router(signals.router)
+app.include_router(benchmark.router)
+app.include_router(onboarding.router)
+app.include_router(team.router)
+app.include_router(watchlists.router)
+app.include_router(discovery.router)
+app.include_router(billing.router)
+app.include_router(reports.router)
+app.middleware("http")(auth.require_session)
+app.add_exception_handler(RequestValidationError, auth.validation_error)
 app.add_middleware(
-    CORSMiddleware, allow_origins=_origins, allow_methods=["*"], allow_headers=["*"]
+    CORSMiddleware, allow_origins=auth.allowed_origins(), allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"], expose_headers=["Authorization"],
 )
 
 
@@ -51,106 +77,54 @@ def health():
     return {"ok": True}
 
 
+@app.get("/health/freshness")
+def health_freshness(db: Session = Depends(get_db)):
+    return source_freshness(db)
+
+
 @app.get("/health/db")
 def health_db():
-    """Diagnostics: database reachability, pool state, and schema readiness.
-    Never raises — reports the failure instead, so it works when things are broken."""
-    import time
-
-    from sqlalchemy import inspect as sa_inspect
-
-    out: dict = {"url_host": "", "connected": False, "pool": {}, "error": None}
     try:
-        raw = os.environ.get("DATABASE_URL", "sqlite (local)")
-        out["url_host"] = raw.split("@")[-1].split("/")[0] if "@" in raw else raw
-        out["vector_separate"] = bool(os.environ.get("VECTOR_DATABASE_URL"))
-    except Exception:
-        pass
-
-    try:
-        pool = engine.pool
-        out["pool"] = {
-            "size": getattr(pool, "size", lambda: None)(),
-            "checked_out": getattr(pool, "checkedout", lambda: None)(),
-            "overflow": getattr(pool, "overflow", lambda: None)(),
-        }
-    except Exception as e:
-        out["pool"] = {"error": str(e)}
-
-    try:
-        t0 = time.time()
         with engine.connect() as conn:
-            conn.execute(select(func.count(Product.id)))
-        out["connected"] = True
-        out["latency_ms"] = round((time.time() - t0) * 1000)
-    except Exception as e:
-        out["error"] = f"{type(e).__name__}: {str(e)[:400]}"
-        return out
-
-    try:
-        cols = {c["name"] for c in sa_inspect(engine).get_columns("products")}
-        needed = {"subcategory", "discount_pct", "sold_out_ratio", "demand_score",
-                  "style", "print_pattern", "enriched"}
-        out["schema_current"] = needed.issubset(cols)
-        out["missing_columns"] = sorted(needed - cols)
-    except Exception as e:
-        out["schema_error"] = str(e)[:200]
-
-    return out
+            conn.execute(select(1))
+    except Exception:
+        raise HTTPException(503, "Database unavailable") from None
+    return {"connected": True}
 
 
 # ---------- dashboard ----------
+# Lists cover the sources on the tenant's watchlists, like /signals. A product ID works
+# regardless, because market data is shared and collections outlive watchlist changes.
 
 @app.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-    pref = db.scalar(select(Preference).limit(1))
-    total = db.scalar(select(func.count(Product.id)))
-    new_items = db.scalar(select(func.count(Product.id)).where(Product.change_pct > 0))
-    # biggest absolute movers first; newest arrivals break ties (e.g. day one, all 0%)
-    top = db.scalars(select(Product).order_by(
-        func.abs(Product.change_pct).desc(), Product.launch_date.desc()).limit(8)).all()
-    by_cat = db.execute(
-        select(Product.category, func.count(Product.id), func.avg(Product.change_pct))
-        .group_by(Product.category)
-    ).all()
+def dashboard(days: int = Query(catalog.CHANGE_DAYS, ge=1, le=366), db: Session = Depends(get_db),
+              user: auth.Profile = Depends(auth.current_user)):
+    """The latest complete collection, compared with the first one up to `days` earlier."""
+    pref = db.scalar(select(Preference).filter_by(user_id=user.id))
+    watched = signals._watched(user.tenant_id)
+    listing = catalog.Listing(db, watched, days)
+    facts, period = listing.facts.c, listing.period
+    total, on_sale = db.execute(select(
+        func.count(), func.coalesce(func.sum(case((facts.discount_pct > 0, 1), else_=0)), 0))
+        .select_from(listing.facts)).one()
+    change = func.abs(1.0 * facts.price_now / facts.price_then - 1)
+    movers = listing.query.where(facts.price_now != facts.price_then).order_by(change.desc(), ProductV2.id).limit(8)
+    categories = analytics.category_trends(db, period)
+    new = [c["new"] for c in categories if c["new"] is not None]
     return {
         "preference": {
             "categories": pref.categories if pref else [],
             "competitors": pref.competitors if pref else [],
-            "price_tier": pref.price_tier if pref else "",
         },
-        "stats": {"all_items": total, "new_items": new_items, "sales_items": max(0, (total or 0) - 200)},
-        "movers": [_product_dict(p) for p in top],
-        "categories": [
-            {"category": c, "count": n, "avg_change": round(a or 0, 2)} for c, n, a in by_cat
-        ],
+        "tracking": {**signals._tracking(db, watched), "observed_on": period.observed_on, "since": period.since},
+        # new_items is null until there are two complete collections to compare
+        "stats": {"all_items": total, "new_items": sum(new) if new else None, "sale_items": on_sale},
+        "movers": listing.cards(movers),
+        "categories": categories,
     }
 
 
 # ---------- products / performance ----------
-
-def _product_dict(p: Product) -> dict:
-    return {
-        "id": p.id, "name": p.name, "brand": p.brand, "retailer": p.retailer,
-        "category": p.category, "price": p.price, "change_pct": p.change_pct,
-        "sales_rank": p.sales_rank, "review_rank": p.review_rank,
-        "launch_date": p.launch_date, "attrs": p.attrs, "image_hue": p.image_hue,
-        "image_url": p.image_url or "",
-    }
-
-
-def _cached_feedback(db: Session, p: Product) -> dict:
-    """Sentiment analysis cached on the product; recomputed only when reviews change."""
-    reviews = [r.text for r in db.scalars(select(Review).where(Review.product_id == p.id)).all()]
-    h = hashlib.sha1("\n".join(sorted(reviews)).encode()).hexdigest()
-    if p.feedback_hash == h and p.feedback_cache:
-        return p.feedback_cache
-    result = ai.analyze_feedback(reviews)
-    p.feedback_cache = result
-    p.feedback_hash = h
-    db.commit()
-    return result
-
 
 @app.get("/products")
 def products(
@@ -160,87 +134,97 @@ def products(
     material: str | None = None,
     price_min: float | None = None,
     price_max: float | None = None,
-    sort: str = "sales",  # sales | review | newest
+    sort: Literal["demand", "newest", "markdown"] = "demand",
+    limit: int = Query(60, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    tenant_id: int = Depends(auth.current_tenant),
     db: Session = Depends(get_db),
 ):
-    q = select(Product)
+    listing = catalog.Listing(db, signals._watched(tenant_id))
+    facts = listing.facts.c
+    q = listing.query
     if category:
-        q = q.where(Product.category == category)
+        q = q.where(signals.CATEGORY == category)
     if brand:
-        q = q.where(Product.brand == brand)
-    if price_min is not None:
-        q = q.where(Product.price >= price_min)
-    if price_max is not None:
-        q = q.where(Product.price <= price_max)
-    order = {
-        "sales": Product.sales_rank.asc(),
-        "review": Product.review_rank.asc(),
-        "newest": Product.launch_date.desc(),
-    }.get(sort, Product.sales_rank.asc())
-    rows = db.scalars(q.order_by(order).limit(200)).all()
-    # attrs are JSON — filter portably in Python
+        q = q.where(ProductV2.vendor == brand)
     if color:
-        rows = [p for p in rows if color.lower() in json.dumps(p.attrs or {}).lower()]
+        q = q.where(or_(ProductV2.normalized_color.icontains(color, autoescape=True), ProductV2.id.in_(
+            select(Variant.product_id).where(Variant.color.icontains(color, autoescape=True)))))
     if material:
-        rows = [p for p in rows if material.lower() in json.dumps(p.attrs or {}).lower()]
-    return [_product_dict(p) for p in rows[:60]]
+        q = q.where(ProductV2.normalized_material.icontains(material, autoescape=True))
+    if price_min is not None:
+        q = q.where(facts.price >= price_min)
+    if price_max is not None:
+        q = q.where(facts.price <= price_max)
+    order = {
+        "demand": listing.by_demand,
+        "newest": (ProductV2.published_at.desc().nulls_last(), ProductV2.id),
+        "markdown": (facts.discount_pct.desc(), ProductV2.id),
+    }[sort]
+
+    def options(expression):
+        return list(db.scalars(select(expression).join(listing.facts, facts.product_id == ProductV2.id)
+                               .where(expression.is_not(None)).distinct().order_by(expression)))
+
+    return {
+        "tracking": signals._tracking(db, signals._watched(tenant_id)),
+        "total": db.scalar(select(func.count()).select_from(q.with_only_columns(ProductV2.id).subquery())),
+        "categories": options(signals.CATEGORY), "brands": options(ProductV2.vendor),
+        "items": listing.cards(q.order_by(*order).limit(limit).offset(offset)),
+    }
 
 
 @app.get("/products/compare")
 def compare(ids: str, db: Session = Depends(get_db)):
-    id_list = [int(x) for x in ids.split(",") if x.strip().isdigit()][:6]
-    rows = db.scalars(select(Product).where(Product.id.in_(id_list))).all()
-    return [_product_dict(p) for p in rows]
+    return catalog.by_ids(db, _int_ids(ids.split(","))[:6])
+
+
+def _int_ids(values) -> list[int]:
+    return list(dict.fromkeys(int(x) for x in values if x.strip().isdecimal() and int(x) < 2**31))
 
 
 @app.get("/products/{pid}")
-def product_detail(pid: int, date_from: str | None = None, db: Session = Depends(get_db)):
-    p = db.get(Product, pid)
-    if not p:
+def product_detail(pid: int, date_from: date | None = None, db: Session = Depends(get_db)):
+    found = catalog.by_ids(db, [pid])
+    if not found:
         raise HTTPException(404)
-    hq = select(PricePoint).where(PricePoint.product_id == pid)
-    if date_from:
-        hq = hq.where(PricePoint.date >= date_from)
-    history = db.scalars(hq.order_by(PricePoint.date)).all()
-    return {
-        **_product_dict(p),
-        "history": [
-            {"date": h.date, "brand_price": h.brand_price, "retailer_price": h.retailer_price, "promo": h.promo}
-            for h in history
-        ],
-        "feedback": _cached_feedback(db, p),
-    }
+    return {**found[0], "variant_list": catalog.variants(db, pid), "history": catalog.history(db, pid, date_from)}
+
+
+def _closest(db: Session, tenant_id: int, text: str, category: str | None, exclude: int | None = None) -> list[dict]:
+    """Nine watched products by embedding, or from the same category when none are embedded."""
+    ids = embeddings.search(embeddings.embed_text(text), limit=100, exclude_id=exclude)
+    listing = catalog.Listing(db, signals._watched(tenant_id))
+    found = {c["id"]: c for c in listing.cards(listing.query.where(ProductV2.id.in_(ids)))} if ids else {}
+    if found:
+        return [found[i] for i in ids if i in found][:9]
+    if not category:
+        return []
+    return listing.cards(listing.query.where(ProductV2.normalized_category == category, ProductV2.id != (exclude or 0))
+                         .order_by(*listing.by_demand).limit(9))
 
 
 @app.get("/products/{pid}/similar")
-def similar(pid: int, db: Session = Depends(get_db)):
+def similar(pid: int, tenant_id: int = Depends(auth.current_tenant), db: Session = Depends(get_db)):
     """Vector similarity via pgvector (or brute-force cosine in dev)."""
-    p = db.get(Product, pid)
+    p = db.get(ProductV2, pid)
     if not p:
         raise HTTPException(404)
-    ids = embeddings.search(embeddings.embed_text(embeddings.product_text(p)), limit=9, exclude_id=pid)
-    if ids:
-        rows = db.scalars(select(Product).where(Product.id.in_(ids))).all()
-        rows.sort(key=lambda x: ids.index(x.id))
-    else:
-        rows = db.scalars(select(Product).where(Product.category == p.category, Product.id != pid).limit(9)).all()
-    return [_product_dict(x) for x in rows]
+    return _closest(db, tenant_id, embeddings.product_text(p), p.normalized_category, exclude=pid)
 
 
 @app.post("/find-similar")
-async def find_similar(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def find_similar(file: UploadFile = File(...), tenant_id: int = Depends(auth.current_tenant),
+                       db: Session = Depends(get_db)):
     data = await file.read()
     tags = ai.tag_image(base64.b64encode(data).decode(), file.content_type or "image/png")
     text = " ".join([
         str(tags.get("category", "")), str(tags.get("style", "")), str(tags.get("material", "")),
         " ".join(tags.get("colors", []) if isinstance(tags.get("colors"), list) else []),
     ])
-    ids = embeddings.search(embeddings.embed_text(text), limit=9)
-    rows = db.scalars(select(Product).where(Product.id.in_(ids))).all() if ids else []
-    if not rows:
-        rows = db.scalars(select(Product).where(Product.category == tags.get("category")).limit(9)).all() \
-            or db.scalars(select(Product).limit(9)).all()
-    return {"tags": tags, "matches": [_product_dict(x) for x in rows]}
+    # The tags are free text; bring them to the vocabulary products are normalized to.
+    category = enrich._match(f"{tags.get('category', '')} {tags.get('style', '')}", enrich.CATEGORY_WORDS)
+    return {"tags": tags, "matches": _closest(db, tenant_id, text, category)}
 
 
 # ---------- collections ----------
@@ -257,15 +241,15 @@ class CollectIn(BaseModel):
 def collections(db: Session = Depends(get_db)):
     out = []
     for c in db.scalars(select(Collection)).all():
-        prods = db.scalars(select(Product).where(Product.id.in_(c.product_ids or [0]))).all()
         out.append({"id": c.id, "name": c.name, "count": len(c.product_ids or []),
-                    "shared_with": c.shared_with, "products": [_product_dict(p) for p in prods[:6]]})
+                    "shared_with": c.shared_with, "products": catalog.by_ids(db, (c.product_ids or [])[:6])})
     return out
 
 
 @app.post("/collections")
-def create_collection(body: CollectionIn, db: Session = Depends(get_db)):
-    c = Collection(name=body.name, owner_id=1, product_ids=[])
+def create_collection(body: CollectionIn, user: auth.Profile = Depends(auth.current_user),
+                      db: Session = Depends(get_db)):
+    c = Collection(name=body.name, owner_id=user.id, product_ids=[])
     db.add(c)
     db.commit()
     return {"id": c.id, "name": c.name}
@@ -274,7 +258,7 @@ def create_collection(body: CollectionIn, db: Session = Depends(get_db)):
 @app.post("/collections/{cid}/collect")
 def collect(cid: int, body: CollectIn, db: Session = Depends(get_db)):
     c = db.get(Collection, cid)
-    if not c:
+    if not c or not db.get(ProductV2, body.product_id):
         raise HTTPException(404)
     ids = list(c.product_ids or [])
     if body.product_id not in ids:
@@ -315,27 +299,44 @@ def rename_collection(cid: int, body: RenameIn, db: Session = Depends(get_db)):
 
 # ---------- newsletters ----------
 
+def _newsletter(n: Newsletter):
+    return {"id": n.id, "brand": n.brand, "subject": n.subject, "kind": n.kind,
+            "received_at": n.received_at.isoformat(), "read": bool(n.read)}
+
+
 @app.get("/newsletters")
-def newsletters(brand: str | None = None, kind: str | None = None, db: Session = Depends(get_db)):
-    q = select(Newsletter).order_by(Newsletter.received_at.desc())
+def newsletters(brand: str | None = None, kind: str | None = None, search: str = "",
+                start: date | None = None, end: date | None = None,
+                offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    q = select(Newsletter).order_by(Newsletter.received_at.desc(), Newsletter.id.desc())
     if brand:
         q = q.where(Newsletter.brand == brand)
     if kind:
         q = q.where(Newsletter.kind == kind)
-    rows = db.scalars(q.limit(60)).all()
-    brands = [b for (b,) in db.execute(select(Newsletter.brand).distinct()).all()]
-    return {
-        "brands": brands,
-        "items": [
-            {"id": n.id, "brand": n.brand, "subject": n.subject, "kind": n.kind,
-             "received_at": n.received_at.isoformat(), "read": bool(n.read)} for n in rows
-        ],
-    }
+    if search.strip():
+        q = q.where(or_(Newsletter.subject.icontains(search.strip(), autoescape=True),
+                        Newsletter.body.icontains(search.strip(), autoescape=True)))
+    if start:
+        q = q.where(Newsletter.received_at >= start)
+    if end and end < date.max:
+        q = q.where(Newsletter.received_at < end + timedelta(days=1))
+    rows = db.scalars(q.offset(offset).limit(61)).all()
+    brands = db.scalars(select(Newsletter.brand).distinct().order_by(Newsletter.brand)).all()
+    return {"brands": brands, "kinds": newsletter_ingest.KINDS, "has_more": len(rows) > 60,
+            "items": [_newsletter(n) for n in rows[:60]]}
 
 
 @app.get("/newsletters/unread-count")
 def unread_count(db: Session = Depends(get_db)):
     return {"count": db.scalar(select(func.count(Newsletter.id)).where(Newsletter.read == 0)) or 0}
+
+
+@app.get("/newsletters/{nid}")
+def newsletter_detail(nid: int, db: Session = Depends(get_db)):
+    n = db.get(Newsletter, nid)
+    if not n:
+        raise HTTPException(404)
+    return {**_newsletter(n), "body": n.body}
 
 
 @app.post("/newsletters/{nid}/read")
@@ -362,8 +363,10 @@ def ingest_newsletter(item: NewsletterIn):
 
 
 @app.post("/newsletters/poll")
-def poll_inbox():
+def poll_inbox(tenant_id: int = Depends(auth.current_tenant)):
     """Trigger an IMAP poll of the configured newsletter inbox."""
+    if str(tenant_id) != os.getenv("INBOX_TENANT_ID"):
+        raise HTTPException(403, "No inbox configured for tenant")
     return {"ingested": newsletter_ingest.poll_imap()}
 
 
@@ -388,12 +391,6 @@ def trends(db: Session = Depends(get_db)):
     ]
 
 
-@app.post("/trends/generate")
-def generate_trend():
-    """Run the full trend agent: gather → draft → verify (retry) → publish."""
-    return trend_agent.run_trend_agent()
-
-
 @app.get("/trends/{tid}/pdf")
 def trend_pdf(tid: int, db: Session = Depends(get_db)):
     t = db.get(TrendReport, tid)
@@ -406,68 +403,86 @@ def trend_pdf(tid: int, db: Session = Depends(get_db)):
 
 @app.post("/admin/snapshot")
 def admin_snapshot():
-    """Manually trigger an ingestion run (also scheduled daily via ENABLE_SCHEDULER)."""
+    """Manually trigger an ingestion run (also scheduled by external cron)."""
     return scraper.snapshot()
 
 
 @app.post("/admin/backfill-embeddings")
 def admin_backfill():
     """Embed all products — run once after pointing VECTOR_DATABASE_URL at Supabase."""
-    return {"embedded": scraper.backfill_embeddings()}
+    return {"embedded": embeddings.backfill()}
 
 
 @app.get("/dashboard/analytics")
-def dashboard_analytics(category: str | None = None, db: Session = Depends(get_db)):
+def dashboard_analytics(category: str | None = None, tenant_id: int = Depends(auth.current_tenant),
+                        db: Session = Depends(get_db)):
     """Market-level metrics powering the dashboard widgets."""
-    return analytics.build(db, category=category)
+    return analytics.build(db, signals._watched(tenant_id), category)
 
 
 @app.post("/admin/enrich")
-def admin_enrich(limit: int = 300, use_vision: bool = False, force: bool = False):
-    """Classify subcategory / style / print / material / colour family.
+def admin_enrich(limit: int = 300, use_vision: bool = False, force: bool = False, changed: bool = False):
+    """Normalize v2 products by hand; the scheduled run is enrich.run() after collection.
 
-    Cached per product; pass force=true to reclassify everything after a logic change.
+    changed=true also redoes Claude results whose inputs have changed since; force=true
+    redoes everything (after a logic change).
     """
-    return enrich.run(limit=limit, use_vision=use_vision, force=force)
+    return enrich.run(limit=limit, use_vision=use_vision, force=force, changed=changed)
 
 
 @app.post("/admin/purge-demo")
 def purge_demo(db: Session = Depends(get_db)):
-    """Remove seeded demo products (and their history/reviews) so dashboards
-    reflect only genuinely scraped data. Real scraped products are kept."""
-    demo = db.scalars(select(Product)).all()
+    """Remove seeded demo products (and their history/reviews) from the v1 tables, which no
+    screen reads any more. Real scraped v1 products are kept."""
+    demo = db.scalars(select(LegacyProduct)).all()
     demo = [p for p in demo if (p.attrs or {}).get("size") == "13cm*13cm*4cm"]  # seed marker
     ids = [p.id for p in demo]
     if ids:
         db.query(PricePoint).filter(PricePoint.product_id.in_(ids)).delete(synchronize_session=False)
         db.query(Review).filter(Review.product_id.in_(ids)).delete(synchronize_session=False)
-        for c in db.scalars(select(Collection)).all():
-            c.product_ids = [x for x in (c.product_ids or []) if x not in ids]
         for p in demo:
             db.delete(p)
         db.commit()
-    remaining = db.scalar(select(func.count(Product.id)))
+    remaining = db.scalar(select(func.count(LegacyProduct.id)))
     return {"purged": len(ids), "remaining_products": remaining}
 
 
-# ---------- team ----------
+# ---------- digests ----------
 
-class InviteIn(BaseModel):
-    email: str
-    name: str = ""
-
-
-@app.get("/team")
-def team(db: Session = Depends(get_db)):
-    rows = db.scalars(select(User)).all()
-    return [{"id": u.id, "name": u.name, "email": u.email, "role": u.role} for u in rows]
+@app.get("/digest/preview")
+def preview_digest(cadence: digest.Cadence = "weekly", db: Session = Depends(get_db),
+                   tenant_id: int = Depends(auth.current_tenant)):
+    return digest.generate(db, tenant_id, cadence)
 
 
-@app.post("/team/invite")
-def invite(body: InviteIn, db: Session = Depends(get_db)):
-    if (db.scalar(select(func.count(User.id))) or 0) >= 10:
-        raise HTTPException(400, "Team has reached the 10 member maximum")
-    u = User(name=body.name or body.email.split("@")[0], email=body.email)
-    db.add(u)
-    db.commit()
-    return {"id": u.id, "email": u.email}
+@app.post("/digest/send-test")
+def send_test_digest(cadence: digest.Cadence = "weekly", db: Session = Depends(get_db),
+                     user: auth.Profile = Depends(auth.current_user)):
+    report = digest.generate(db, user.tenant_id, cadence)
+    try:
+        digest_email.send(report, user.tenant_id, user.id, user.email)
+    except (KeyError, ValueError, OSError):
+        raise HTTPException(503, "Digest delivery unavailable") from None
+    return {"sent": True}
+
+
+@app.get("/digest/unsubscribe", response_class=HTMLResponse)
+def confirm_unsubscribe(token: str):
+    # Mail scanners may follow GET links. Require a deliberate POST to opt out.
+    return HTMLResponse('<form method="post"><button>Unsubscribe from Pendulum digests</button></form>',
+                        headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+
+
+@app.post("/digest/unsubscribe", response_class=HTMLResponse)
+def unsubscribe(token: str):
+    try:
+        claims = jwt.decode(token, auth.signing_key(), algorithms=["HS256"], audience="unsubscribe",
+                            options={"require": ["tid", "uid"]})
+    except jwt.InvalidTokenError:
+        raise HTTPException(400, "Invalid unsubscribe link") from None
+    with SessionLocal(tenant_id=claims["tid"]) as db:
+        user = db.get(User, claims["uid"])
+        if user:
+            user.digest_unsubscribed = True
+            db.commit()
+    return "You have unsubscribed from Pendulum digests."
