@@ -1,0 +1,34 @@
+# Render schedules use UTC. The existing Pendulum web service owns migrations.
+# Reuse only the database connection. Collection uses local keyword enrichment.
+services:
+  - type: cron
+    name: pendulum-collect
+    runtime: docker
+    branch: main
+    region: virginia
+    plan: 0.5c-512mb
+    rootDir: apps/api
+    dockerCommand: python -m cli collect
+    schedule: "0 6 * * *"
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          name: Pendulum
+          type: web
+          envVarKey: DATABASE_URL
+
+  - type: cron
+    name: pendulum-freshness
+    runtime: docker
+    branch: main
+    region: virginia
+    plan: 0.5c-512mb
+    rootDir: apps/api
+    dockerCommand: python -m cli freshness
+    schedule: "15 * * * *"
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          name: Pendulum
+          type: web
+          envVarKey: DATABASE_URL
