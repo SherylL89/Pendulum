@@ -12,7 +12,7 @@ export default function ScopeBar({
       <Scope label="Category" values={categories} />
       <Scope label="Competitors" values={competitors.map((url) => url.replace(/^https?:\/\//, ""))} />
       <a href="/onboarding" className="ml-auto text-sm font-medium text-accentDark hover:underline">
-        Change setting
+        Edit preferences
       </a>
     </div>
   );
@@ -20,9 +20,10 @@ export default function ScopeBar({
 
 function Scope({ label, values }: { label: string; values: string[] }) {
   return (
-    <div>
-      <div className="text-xs uppercase tracking-wide text-ink/40 font-semibold mb-1">{label}</div>
+    <div className="min-w-0 [overflow-wrap:anywhere]">
+      <div className="text-xs uppercase tracking-wide text-ink/70 font-semibold mb-1">{label}</div>
       <div className="flex flex-wrap gap-1.5">
+        {!values.length && <span className="text-sm text-ink/70">No preference set</span>}
         {values.map((v) => (
           <span key={v} className="chip">{v}</span>
         ))}
