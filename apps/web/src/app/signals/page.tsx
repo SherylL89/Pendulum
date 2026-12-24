@@ -112,7 +112,12 @@ export default function Signals() {
               </button>
             </p>
           ) : data.tracking.complete_days < 2 ? (
-            <p>A change needs two complete daily collections to compare. Check back after the next one.</p>
+            <div className="space-y-3">
+              <h2 className="text-lg font-semibold">Watching for availability changes</h2>
+              <p>Signals need complete collections on two different days. Refreshing twice today updates today’s snapshot.</p>
+              {!data.tracking.complete_days && <Link href="/dashboard" className="btn">Go to dashboard →</Link>}
+              <div className="border-t border-ink/10 pt-4"><span className="chip mr-2">Example · Restock</span>Ribbed cardigan · Size M is available again.</div>
+            </div>
           ) : (
             <p>No sellouts or restocks observed yet.</p>
           )}

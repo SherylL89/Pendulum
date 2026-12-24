@@ -284,3 +284,51 @@ def test_renaming_the_company_keeps_setup_finished():
     a.put("/onboarding/complete")
     a.put("/onboarding/company", json={"company": "B"})
     assert (a.get("/onboarding").json()["company"], a.get("/onboarding").json()["step"]) == ("B", 5)
+
+
+def test_manual_refresh_scoped_and_repeat_safe(monkeypatch):
+    a, b = signup(), signup()
+    path = "/watchlists/refresh"
+    assert a.post(path).status_code == 422
+    shops(monkeypatch, Store([product(1)]))
+    for client, host in ((a, "shop.test"), (b, "other.test")):
+        assert client.put("/onboarding/competitors", json={"urls": [f"https://{host}"]}).status_code == 200
+    fetched = []
+
+    def fetch(url, want_currency):
+        import json
+        fetched.append(url)
+        return scraper.Feed(products=[product(1)], pages=[json.dumps({"products": [product(1)]}).encode()], complete=True)
+
+    monkeypatch.setattr(scraper, "fetch_feed", fetch)
+    started = a.post(path)
+    assert started.status_code == 202 and started.json()["status"] == "running"
+    job = a.get(path).json()
+    assert job["status"] == "success" and job["products"] == 1
+    assert a.get("/dashboard").json()["stats"]["all_items"] == 1
+    assert b.get(path).json() == {"status": "idle"}
+    assert b.get("/dashboard").json()["stats"]["all_items"] == 0
+    assert a.post(path).status_code == 429
+    assert fetched == ["https://shop.test"]
+
+
+def test_manual_refresh_partial_and_duplicate(monkeypatch):
+    a = signup()
+    shops(monkeypatch, Store([product(1)]))
+    urls = ["https://shop.test", "https://bad.test"]
+    assert a.put("/onboarding/competitors", json={"urls": urls}).status_code == 200
+    path = "/watchlists/refresh"
+    calls = []
+
+    def collect(cfg):
+        calls.append(cfg["url"])
+        assert a.post(path).json()["status"] == "running"
+        if "bad.test" in cfg["url"]:
+            raise RuntimeError("unavailable")
+        return {"complete": True, "items": 2}
+
+    monkeypatch.setattr(scraper, "_collect", collect)
+    assert a.post(path).status_code == 202
+    job = a.get(path).json()
+    assert job["status"] == "partial" and job["done"] == len(calls) == 2
+    assert job["incomplete"] == ["https://bad.test"] and job["products"] == 2

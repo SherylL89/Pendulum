@@ -369,3 +369,13 @@ if __name__ == "__main__":
     parser.add_argument("--vision", action="store_true", help="look at the image when the text gives no print")
     args = parser.parse_args()
     run(limit=args.limit, use_vision=args.vision, force=args.force, changed=args.changed)
+
+
+def categorize_new(source_id: int):
+    """Give newly fetched products categories without triggering paid AI calls.
+    Scheduled enrichment can still upgrade these keyword classifications."""
+    with SessionLocal() as db:
+        products = list(db.scalars(select(ProductV2).filter_by(source_id=source_id, enrichment_source=None)))
+        items = _load_items(db, products) if products else []
+    if items:
+        _save([(item, _fallback(item["inputs"]), "keyword_fallback") for item in items])

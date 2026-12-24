@@ -70,7 +70,12 @@ export default function Newsletters() {
       </div>
       {filters.end && filters.start > filters.end ? <p role="alert">Choose an end date on or after the start date.</p> :
         failed ? <button className="btn" onClick={reload}>Retry loading newsletters</button> :
-        !data ? <p>Loading newsletters…</p> : !data.items.length ? <p>No newsletters found.</p> :
+        !data ? <p>Loading newsletters…</p> : !data.items.length ? data.brands.length ? <p>No matches. Try clearing your filters.</p> :
+        <div className="card p-6 space-y-2">
+          <h2 className="font-semibold text-lg">Track campaigns in your inbox</h2>
+          <p className="text-sm text-ink/70">Newsletters arrive separately from store refreshes. Connect a dedicated inbox and subscribe it to the brands you follow.</p>
+          <div className="border-t border-ink/10 pt-4 !mt-5 text-sm"><span className="chip mr-3">Example · Promotion</span>Weekend edit — 20% off knitwear</div>
+        </div> :
         <div className="card divide-y divide-ink/10">
           {data.items.map(m => (
             <article key={m.id}>

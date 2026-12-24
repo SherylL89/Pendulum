@@ -36,6 +36,11 @@ export default function Trends() {
         ))}
       </div>
 
+      {!shown.length && <div className="card p-6 space-y-3">
+        <h2 className="font-semibold text-lg">No {tab} trends published yet</h2>
+        <p className="text-sm text-ink/70">Explore your own watchlist in Reports. Once stores have been collected, try a report on new arrivals and markdowns.</p>
+        <Link href="/reports" className="btn">Open reports →</Link>
+      </div>}
       <div className="grid grid-cols-3 gap-4">
         {shown.map((r) => (
           <div key={r.id} className="card p-5 space-y-2 hover:shadow-md transition-shadow">

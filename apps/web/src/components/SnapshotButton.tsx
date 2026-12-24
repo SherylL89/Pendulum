@@ -30,7 +30,7 @@ export default function SnapshotButton() {
     <div className="flex items-center gap-3">
       {msg && <span className="text-sm text-ink/50">{msg}</span>}
       <button onClick={run} disabled={busy} className="btn-accent disabled:opacity-50">
-        {busy ? "Refreshing data…" : "⟳ Refresh data"}
+        {busy ? "Refreshing data…" : "Refresh all stores (operator)"}
       </button>
     </div>
   );

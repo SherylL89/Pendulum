@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import RefreshStores from "@/components/RefreshStores";
 import UpgradePrompt from "@/components/UpgradePrompt";
 import { api, json, PlanLimitError, request } from "@/lib/api";
 import { useCurrentUser } from "@/lib/auth";
@@ -18,7 +19,7 @@ const storeName = (url: string) => url.replace(/^https:\/\//, "");
 
 export default function Watchlists() {
   const canEdit = useCurrentUser().role !== "viewer";
-  const { data: lists, failed, setData } = useApi<Watchlist[]>("/watchlists");
+  const { data: lists, failed, setData, reload } = useApi<Watchlist[]>("/watchlists");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -46,10 +47,11 @@ export default function Watchlists() {
       <div>
         <h1 className="font-display text-4xl font-bold">Watchlists</h1>
         <p className="mt-2 text-sm text-ink/60 max-w-2xl">
-          The stores you track. Your dashboard, signals and digests cover every store listed here, collected once a day.
+          The stores you track. Your dashboard, signals and digests cover every store listed here, with one snapshot per day. Refreshing again updates today’s snapshot.
         </p>
       </div>
 
+      {lists?.some(w => w.active && w.sources.length > 0) && <RefreshStores onFinish={reload} />}
       {failed && <p role="alert">Unable to load data.</p>}
       {!lists && !failed && <p className="text-sm text-ink/60">Loading watchlists…</p>}
       {lists?.length === 0 && (

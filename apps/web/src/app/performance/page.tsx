@@ -140,7 +140,12 @@ export default function Performance() {
               <Link href="/onboarding" className="text-accentDark font-medium hover:underline">Add competitor stores</Link>
             </p>
           ) : data.tracking.complete_days === 0 ? (
-            <p>No complete collection of your stores yet. Check back after the next one.</p>
+            <div className="space-y-3">
+              <h2 className="text-lg font-semibold">Collect your first product range</h2>
+              <p>Refresh your watchlist to see product images, prices, markdowns and available variants.</p>
+              <Link className="btn" href="/dashboard">Go to dashboard →</Link>
+              <div className="border-t border-ink/10 pt-4 flex flex-wrap gap-3 items-center"><span className="chip">Sample product</span><strong>Silk midi dress</strong><s>$240</s>$168 · 30% off · 4 of 6 variants available</div>
+            </div>
           ) : (
             <p>No products match these filters.</p>
           )}

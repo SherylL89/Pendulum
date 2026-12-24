@@ -51,6 +51,11 @@ export default function Collections() {
         </button>
       </div>
 
+      {!colls.length && <div className="card p-6 space-y-3">
+        <h2 className="font-semibold text-lg">Build your first collection</h2>
+        <p className="text-sm text-ink/70">Use + collect on a product in Performance to save it here. Create two collections to compare their assortments.</p>
+        <button className="btn" onClick={() => router.push("/performance")}>Browse products →</button>
+      </div>}
       {colls.map((c) => (
         <section key={c.id} className="space-y-4">
           <div className="flex items-baseline gap-3">

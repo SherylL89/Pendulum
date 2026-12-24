@@ -1,6 +1,7 @@
 "use client";
 
-import Link from "next/link";
+import RefreshStores from "@/components/RefreshStores";
+import Preview from "./Preview";
 import { useState } from "react";
 import { useCurrentUser } from "@/lib/auth";
 import { useApi } from "@/lib/useApi";
@@ -35,7 +36,7 @@ export default function Dashboard() {
   const user = useCurrentUser();
   const [days, setDays] = useState(7);
   const [category, setCategory] = useState("");
-  const { data: d, failed } = useApi<Dash>(`/dashboard?days=${days}`);
+  const { data: d, failed, reload } = useApi<Dash>(`/dashboard?days=${days}`);
   // Only categories with products can filter the analytics.
   const choices = d ? d.preference.categories.filter((c) => d.categories.some((x) => x.category === c && x.count)) : [];
 
@@ -52,7 +53,7 @@ export default function Dashboard() {
           </p>
         </div>
         <div className="flex items-center gap-4">
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {RANGES.map((r) => (
               <button key={r.days} aria-pressed={days === r.days} onClick={() => setDays(r.days)} className={chip(days === r.days)}>
                 {r.label}
@@ -63,22 +64,14 @@ export default function Dashboard() {
         </div>
       </header>
 
+      {!!d?.tracking.sources && <RefreshStores onFinish={reload} />}
       {failed && <p role="alert">Unable to load data.</p>}
       {!d && !failed && <p>Loading…</p>}
       {d && (
         <>
           <ScopeBar categories={d.preference.categories} competitors={d.preference.competitors} />
           {d.stats.all_items === 0 ? (
-            <div className="card p-8 text-sm">
-              {d.tracking.sources === 0 ? (
-                <p>
-                  You are not tracking any stores yet.{" "}
-                  <Link href="/onboarding" className="text-accentDark font-medium hover:underline">Add competitor stores</Link>
-                </p>
-              ) : (
-                <p>No complete collection of your stores yet. Check back after the next one.</p>
-              )}
-            </div>
+            <Preview stores={d.tracking.sources} viewer={user.role === "viewer"} />
           ) : (
             <>
               <div className="grid grid-cols-3 gap-4">
@@ -111,7 +104,7 @@ export default function Dashboard() {
 
       {/* Independent of the period, so changing it does not reload these. */}
       {choices.length > 0 && (
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {["", ...choices].map((c) => (
             <button key={c} aria-pressed={category === c} onClick={() => setCategory(c)} className={chip(category === c)}>
               {c || "All categories"}
@@ -119,7 +112,7 @@ export default function Dashboard() {
           ))}
         </div>
       )}
-      {(!d || d.stats.all_items > 0) && <DashboardAnalytics category={category} />}
+      {(d && d.stats.all_items > 0) && <DashboardAnalytics category={category} />}
     </div>
   );
 }

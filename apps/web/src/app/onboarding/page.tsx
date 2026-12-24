@@ -105,7 +105,7 @@ function SetupForm({ initial }: { initial: Setup }) {
           </>}
           {step === 4 && <>
             {!stores && <p>Add a supported store in setup to start tracking competitors.</p>}
-            <p><strong>Tomorrow</strong>, after the first successful collection, you’ll see a baseline of products and prices for your tracked stores.</p>
+            <p>Choose <strong>Refresh data</strong> on the dashboard to collect products and prices now, or wait for the daily collection.</p>
             <p><strong>In two weeks</strong>, daily observations will let you compare price changes, new arrivals and availability over time.</p>
           </>}
         </fieldset>
