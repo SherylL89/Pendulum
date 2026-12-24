@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, aliased, defer
 from freshness import as_utc
 from pricing import fresh_since, CURRENCIES, discount, eligible, evidence, market, offer_price, percentage
 from derived import demand_signals
+from fashion_rules import classify
 from models import ProductV2, Source, SourceRun, Variant, VariantSnapshot
 from signals import _rank
 
@@ -111,7 +112,7 @@ def offer_details(db: Session, ids, runs) -> dict:
         low, high = variants[0], variants[-1]
         sale = max(variants, key=lambda v: v.discount if v.discount is not None else -1)
         result[pid] = {
-            "price": low.price, "price_offer": evidence(low),
+            "price": low.price, "price_offer": evidence(low), "eligible_variants": len(variants),
             "discount_pct": percentage(sale.discount),
             "discount_offer": evidence(sale) if sale.discount else None,
             # Advisory flags, never removed from the eligible denominator.
@@ -149,11 +150,15 @@ class Listing:
         self.by_demand = (func.coalesce(_rank(s.confidence), 3), s.observed_on.desc(),
                           func.coalesce(facts.c.feed_position, 1_000_000), ProductV2.id)
 
-    def cards(self, query=None, *, include_evidence=True) -> list[dict]:
+    def cards(self, query=None, *, include_evidence=True, include_profile=False) -> list[dict]:
         rows = self.db.execute(self.query if query is None else query).all()
         ids = [r.ProductV2.id for r in rows if r.price is not None] if include_evidence else []
         offers = offer_details(self.db, ids, run_ids(self.period.latest))
-        return [self._card(r, offers.get(r.ProductV2.id, {})) for r in rows]
+        cards = [self._card(r, offers.get(r.ProductV2.id, {})) for r in rows]
+        if include_profile:
+            for card, row in zip(cards, rows):
+                card["profile"] = classify(row.ProductV2)
+        return cards
 
     def _card(self, r, offers) -> dict:
         p, latest, baseline = r.ProductV2, self.period.latest.get(r.Source.id), self.period.baseline.get(r.Source.id)
@@ -201,7 +206,7 @@ def by_ids(db: Session, ids: list[int]) -> list[dict]:
     if not ids:
         return []
     sources = select(ProductV2.source_id).where(ProductV2.id.in_(ids))
-    cards = {c["id"]: c for c in Listing(db, sources, product_ids=ids).cards()}
+    cards = {c["id"]: c for c in Listing(db, sources, product_ids=ids).cards(include_profile=True)}
     return [cards[i] for i in ids if i in cards]
 
 

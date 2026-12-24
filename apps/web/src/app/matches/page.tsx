@@ -11,18 +11,18 @@ import { useApi } from "@/lib/useApi";
 
 type Item = Pick<ProductT, "market" | "price_offer" | "discount_offer" | "discount_pct" | "review_price"> & {
   id: number; name: string; source: string; brand: string | null; image_url: string;
-  observed_on: string; price: number; currency: string | null;
+  eligible_variants: number; observed_on: string; price: number; currency: string | null;
 };
 type Profile = {
   kind: string; field: string; path: string; shopify: string; category: string; category_id: number;
   attributes: Record<string, { value: string; field: string; term: string | null }>;
 };
 type Match = Item & {
-  profile: Profile; delta: number | null; shared: string[]; differences: string[]; strength: string;
+  profile: Profile; delta: number | null; shared: string[]; differences: string[]; relationship: string;
 };
 type Results = {
   product: (Item & { profile: Profile | null }) | null; matches: Match[];
-  next: number | null; checked: number; reason?: string;
+  next: number | null; checked: number; total?: number; reason?: string;
 };
 
 const store = (item: Item) => item.source.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
@@ -36,7 +36,7 @@ function Pager({ next, pages, setPages }: {
   return <div className="flex items-center justify-between gap-2 text-sm">
     <button className="btn disabled:opacity-40" disabled={pages.length === 1}
       onClick={() => setPages(pages.slice(0, -1))}>Previous</button>
-    <span>Group {pages.length}</span>
+    <span>Page {pages.length}</span>
     <button className="btn disabled:opacity-40" disabled={!next}
       onClick={() => next && setPages([...pages, next])}>Next</button>
   </div>;
@@ -53,7 +53,7 @@ function Picker({ id }: { id: string }) {
   const { data, failed, reload } = useApi<{ items: Item[]; next: number | null }>(
     "/matches/search?q=" + encodeURIComponent(term) + "&after=" + pages[pages.length - 1]
   );
-  return <aside className="card min-w-0 self-start p-4 space-y-3">
+  return <aside className="card min-w-0 self-start p-4 space-y-3 order-last lg:order-first">
     <label className="block font-bold">Choose a product
       <input type="search" className="field text-sm" placeholder="Name, brand, category or store"
         maxLength={100} value={input} onChange={e => setInput(e.target.value)} />
@@ -99,12 +99,17 @@ function Product({ item, children }: { item: Item; children: React.ReactNode }) 
     <div className="min-w-0 flex-1 space-y-2 break-words text-sm">
       <p className="text-xs text-ink/65">{store(item)} {item.brand && "· " + item.brand} · {formatDate(item.observed_on)}</p>
       <Link href={"/product/" + item.id} className="block text-lg font-bold leading-tight hover:text-accent">{item.name} ↗</Link>
+      <p className="text-xs text-ink/70">{item.eligible_variants} in-stock {item.eligible_variants === 1 ? "variant" : "variants"} with eligible prices · {item.market ?? "Market unknown"}</p>
       <p className="font-bold">From {price(item)} {item.price_offer && "· " + variantLabel(item.price_offer)}</p>
       {item.review_price && <p className="text-amber-800">Review unusual price</p>}
       {item.price_offer && <p className="text-xs"><Advertised product={item} /></p>}
       {children}
     </div>
   </article>;
+}
+
+function sale(item: Item) {
+  return item.discount_pct == null ? "unknown" : item.discount_pct > 0 ? item.discount_pct + "% off" : "none shown";
 }
 
 function Difference({ base, item }: { base: Item; item: Match }) {
@@ -116,12 +121,17 @@ function Difference({ base, item }: { base: Item; item: Match }) {
 }
 
 function Comparison({ id }: { id: string }) {
-  const [pages, setPages] = useState([0]);
-  const { data, failed, reload } = useApi<Results>("/matches/" + id + "?after=" + pages[pages.length - 1]);
+  const params = useSearchParams();
+  const offset = Number(params.get("after"));
+  const after = Number.isSafeInteger(offset) && offset >= 0 && offset < 2 ** 31 ? offset : 0;
+  const origin = params.get("from") === "markdowns" ? "&from=markdowns" : "";
+  const href = (offset: number) => "/matches?product_id=" + id + origin + "&after=" + offset;
+  const { data, failed, reload } = useApi<Results>("/matches/" + id + "?after=" + after);
   if (failed) return <div role="alert">Couldn’t load matches. <button className="btn" onClick={reload}>Retry</button></div>;
   if (!data) return <p role="status">Checking other stores…</p>;
   const base = data.product;
   return <section className="min-w-0 space-y-4">
+    {origin && <Link className="text-sm text-accent underline" href="/markdowns">← Back to markdowns</Link>}
     {base && <>
       <h2 className="font-bold text-xs uppercase tracking-widest text-accent">Selected product</h2>
       <Product item={base}>
@@ -136,20 +146,25 @@ function Comparison({ id }: { id: string }) {
       </Product>
     </>}
     <div>
-      <h2 className="font-display text-2xl font-bold">Comparable styles</h2>
-      {data.checked > 0 && <p className="text-sm text-ink/65">Showing up to 12 best matches from {data.checked} candidates in this group.</p>}
+      <h2 className="font-display text-2xl font-bold">Ranked styles</h2>
+      {data.checked > 0 && <p className="text-sm text-ink/65">Ranked results · {data.total} of {data.checked} eligible candidates checked across watched competitors.</p>}
     </div>
     {data.reason && <p className="card p-5 text-sm" role="status">{data.reason}</p>}
-    <Pager next={data.next} pages={pages} setPages={setPages} />
+    {(after > 0 || data.next) && <nav aria-label="Ranked styles" className="flex items-center gap-4 text-sm">
+      {after > 0 && <Link className="btn" href={href(Math.max(0, after - 12))}>Previous</Link>}
+      {data.matches.length > 0 && <span>{after + 1}–{after + data.matches.length} of {data.total}</span>}
+      {data.next && <Link className="btn" href={href(data.next)}>Next</Link>}
+    </nav>}
     {base && data.matches.map(item => <Product key={item.id} item={item}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="rounded-md bg-accent/10 px-2 py-1 text-xs font-bold text-accent">{item.strength} match</span>
-        <Difference base={base} item={item} />
+        <span className="rounded-md bg-accent/10 px-2 py-1 text-xs font-bold text-accent">{item.relationship}</span>
       </div>
       <p><b>Shared</b> · {item.profile.kind} · {item.shared.map(k => item.profile.attributes[k].value).join(" · ")}</p>
       {item.differences.map(k => <p className="text-ink/70" key={k}>{k} · {item.profile.attributes[k].value} vs {base.profile?.attributes[k].value}</p>)}
+      {base.discount_pct !== item.discount_pct && <p className="text-amber-800">Advertised discount · {sale(item)} here, {sale(base)} for the selected product</p>}
+      <p><Difference base={base} item={item} /></p>
       <Evidence profile={item.profile} />
-      <Link className="inline-block font-bold text-accent hover:underline" href={"/compare?from=matches&ids=" + base.id + "," + item.id}>Compare details →</Link>
+      <Link className="inline-block font-bold text-accent hover:underline" href={"/compare?from=matches&ids=" + base.id + "," + item.id + "&after=" + after + (origin ? "&return=markdowns" : "")}>Compare details →</Link>
     </Product>)}
   </section>;
 }
@@ -162,8 +177,8 @@ function Workspace() {
       <p className="text-ink/70">Compare garments across active watchlists using each store’s latest complete collection.</p>
       <details className="max-w-3xl text-sm text-ink/70">
         <summary className="cursor-pointer font-bold text-accent">How matching works</summary>
-        <p className="mt-2">We look for the same garment and at least one shared feature beyond color or audience in titles, categories and normalized fields. Conflicting cuts, fits, lengths, rises, styles, audiences or sleeve lengths rule out a match. Two or more shared features beyond color and audience with no known differences earn a strong match. Missing details add no evidence.</p>
-        <p className="mt-2">Prices use the lowest listed variant, including sold-out sizes. We compare only known, matching currencies. Store dates may differ.</p>
+        <p className="mt-2">We look for the same garment and at least one shared feature beyond color or audience in titles, categories and normalized fields. Conflicting cuts, fits, lengths, rises, styles, audiences or sleeve lengths rule out a match. Comparable styles share at least two such features with no known disagreements. Weak alternatives have less evidence or differ in details such as fabric. Text cannot verify product identity.</p>
+        <p className="mt-2">Prices use the lowest available positive offer from a complete collection within 26 hours. Gaps require a matching known market and currency. The advertised discount may apply to a different size.</p>
         <p className="mt-2">English text rules adapted from <a className="underline" href="https://github.com/Shopify/product-taxonomy/tree/v2026-08">Shopify taxonomy 2026-08</a> and the <a className="underline" href="https://fashionpedia.github.io/home/index.html">Fashionpedia Consortium ontology</a> (Jia et al., 2020, <a className="underline" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Product photos don’t affect matches.</p>
       </details>
     </header>

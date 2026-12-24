@@ -98,16 +98,16 @@ def test_latest_complete_isolation_and_prices(client, monkeypatch):
     assert client.get("/matches/search?q=%25").json()["items"] == []
     for pid in (gone, hidden):
         assert client.get(f"/matches/{pid}").json()["product"] is None
-    monkeypatch.setattr(matching, "WINDOW", 1)
+    monkeypatch.setattr(matching, "PAGE", 1)
     path = f"/matches/{anchor}"
     assert client.get(path).json()["matches"][0]["delta"] is None
     monkeypatch.setenv("PENDULUM_SOURCE_MARKETS", '{"https://shop.test":"US","https://b.test":"US"}')
     data = client.get(path).json()
     match, = data["matches"]
-    assert match["id"] == first == data["next"]
+    assert match["id"] == first and data["next"] == 1
     assert match["observed_on"] == str(day(2))
     assert match["price"] == 70 and match["delta"] == -30
-    assert client.get(f"{path}?after={first}").json()["matches"][0]["id"] == second
+    assert client.get(f"{path}?after=1").json()["matches"][0]["id"] == second
     for currency in ("CAD", "XXX"):
         with SessionLocal() as db:
             db.get(Source, b).currency = currency
@@ -144,3 +144,55 @@ def test_offer_required_on_both_sides(client, monkeypatch):
     match, = client.get(f"/matches/{anchor}").json()["matches"]
     assert (match["id"], match["price"], match["delta"]) == (mixed, 60, -25)
     assert match["discount_offer"]["size"] == "M"
+
+
+def test_global_ranking_pagination_and_same_day_refresh(client):
+    from benchmark_matches import seed
+    from models import ProductV2, VariantSnapshot
+
+    with SessionLocal() as db:
+        tenant = seed(db, size=3001, stores=4)
+    # The route is invoked directly to exercise a second tenant on the same catalog.
+    assert client.get("/matches/1").json()["product"] is None
+    with SessionLocal(tenant_id=tenant) as db:
+        def page(start=0):
+            return matching.matches(1, start, tenant, db)
+
+        first = page()
+        assert first["checked"] > 600 and first["matches"][0]["id"] == 3001
+        assert first["matches"][0]["relationship"] == "Comparable style"
+        ids = lambda result: [item["id"] for item in result["matches"]]
+        assert ids(page()) == ids(first)
+        second = page(first["next"])
+        assert len(set(ids(first) + ids(second))) == 24
+        assert ids(first)[1:] + ids(second) == sorted(ids(first)[1:] + ids(second))
+        db.get(ProductV2, 3001).title = "Cotton mini dress"
+        db.get(ProductV2, 3000).title = "Black linen midi wrap dress"
+        db.commit()
+        assert ids(page())[0] == 3000
+        db.query(VariantSnapshot).filter_by(variant_id=3000).update({"available": False})
+        db.commit()
+        assert 3000 not in ids(page())
+
+
+def test_bronwyn_blanca_caveats_and_expiry(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from models import SourceRun
+
+    anchor, a = observe({"S": ["1@226"]}, title="Bronwyn black linen midi dress")
+    candidate, b = observe({"M": ["1@210/350"], "S": ["0@12"]},
+                           title="Blanca black satin midi dress", url="https://b.test")
+    watch(client, a, b)
+    monkeypatch.setenv("PENDULUM_SOURCE_MARKETS", '{"https://shop.test":"US","https://b.test":"US"}')
+    path = f"/matches/{anchor}"
+    item, = client.get(path).json()["matches"]
+    assert item["id"] == candidate and item["relationship"] == "Weak alternative"
+    assert item["differences"] == ["Material"] and item["discount_pct"] == 40
+    assert item["delta"] == -7.1 and item["eligible_variants"] == 1
+    with SessionLocal() as db:
+        db.query(SourceRun).filter_by(source_id=b).update({
+            "completed_at": datetime.now(timezone.utc) - timedelta(hours=27)})
+        db.commit()
+    result = client.get(path).json()
+    assert result["matches"] == [] and "No suitable match" in result["reason"]
+    assert client.get(f"/matches/{candidate}").json()["product"] is None

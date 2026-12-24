@@ -238,7 +238,7 @@ function CategoryBars({ rows }: { rows: CategoryRow[] }) {
 function CurrencyPie({ rows }: { rows: CurrencyRow[] }) {
   if (!rows.length) return <NoData />;
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex flex-col sm:flex-row sm:items-center gap-4">
       <div className="w-36 h-36 shrink-0">
         <ResponsiveContainer>
           <PieChart>
@@ -375,14 +375,14 @@ function ProductRow({ p }: { p: ProductT }) {
     <li className="p-4 flex gap-4 items-start">
       <Swatch hue={(p.id * 47) % 360} src={p.image_url} className="h-16 w-12 shrink-0" />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-start justify-between gap-x-4 gap-y-1">
           <div className="min-w-0">
-            <Link href={`/product/${p.id}`} className="font-semibold hover:underline truncate block">
+            <Link href={`/product/${p.id}`} className="font-semibold hover:underline break-words block">
               {p.name}
             </Link>
             <div className="text-sm text-ink/60">
               {[p.brand, p.category].filter(Boolean).join(" · ")}
-              {!p.exclusion && <Link href={`/matches?product_id=${p.id}`} className="ml-2 text-accentDark underline">Find similar styles</Link>}
+              {!p.exclusion && <Link href={`/matches?product_id=${p.id}&from=markdowns`} className="ml-2 text-accentDark underline">Find similar styles</Link>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
@@ -635,7 +635,7 @@ export default function MarkdownsPage() {
 
             {/* Filter bar */}
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
                 {SORTS.map((s) => (
                   <button
                     key={s.key}

@@ -1,6 +1,6 @@
 # Pendulum Architecture
 
-Updated: Build 1B · December 2026
+Updated: Build 2 · December 2026
 
 ---
 
@@ -37,8 +37,8 @@ External cron (Render cron job → `python -m cli collect`)
 | Process | Host | Trigger | Key module |
 |---|---|---|---|
 | API server | Render (web service) | On request | `main.py` |
-| Daily collection | Render cron | Recommended: 06:00 UTC daily (actual setting unverified) | `cli.py collect` → `scraper.snapshot()` |
-| Freshness watchdog | Render cron | Recommended: hourly (actual setting unverified) | `cli.py freshness` |
+| Daily collection | Render cron | Inactive. Use Watchlists → Refresh data daily. Blueprint specifies 06:00 UTC | `cli.py collect` → `scraper.snapshot()` |
+| Freshness watchdog | Render cron | Inactive. Blueprint specifies minute 15 each hour | `cli.py freshness` |
 | Manual full refresh | API background task | User click | `manual_refresh.start()` |
 | Single-store retry | API background task | User click | `manual_refresh.start_source_retry()` |
 | Enrichment | Inline after collect | After every run | `enrich.run()` |
@@ -98,7 +98,7 @@ Failure reasons are classified from `SourceRun.error_message` at query time.
 |---|---|---|
 | `access_denied` | HTTP 403, robots.txt disallow, `ForbiddenAddress` | Use an authorized feed or contact the store. |
 | `partial_catalog` | 25,000-item cap (100 pages with no empty page) | Known Shopify limit. Partial data is preserved. |
-| `transient` | HTTP 429/5xx, `ConnectionError`, timeout | Retry may succeed. Automatic retry on next cron. |
+| `transient` | HTTP 429/5xx, `ConnectionError`, timeout | Retry may succeed. Retry on the next manual refresh while cron is inactive. |
 | `empty_feed` | Feed returned no products | Check if the store is active. |
 | `unknown` | Anything else | Investigate error message. |
 
@@ -194,6 +194,27 @@ Run before each release:
 - [ ] Two sources with separate complete dates both appear in `GET /health/freshness` with correct `runs_last_28d`
 
 ---
+
+## Build 2 · Style matches
+
+The picker at `GET /matches/search` still pages by product ID. For `GET /matches/{product_id}`, `after` now counts ranked results to skip. Start at zero and use the returned `next` offset until it is null. The web client carries the offset through Compare and back. Ordering is deterministic for an unchanged catalog. A refresh can move results between pages, so restart at zero to review a changed catalog.
+
+Each request checks the anchor and competitors against the tenant’s active watchlists, active stores and latest complete run within 26 hours. Other products at the anchor’s store are excluded. At least one in-stock positive offer in a recognized currency is required. An explicit matching market and currency are required for a price gap. The displayed starting price and largest advertised discount can have different supporting variants. A missing comparison price leaves the promotion status unknown.
+
+The query uses the existing source, variant and run indexes. A substring filter on garment aliases and potential shared features includes synonyms and normalized fields. SQL streams candidates in batches of 512. A per-process cache of up to 32,768 profiles uses every classification input as its key. Changes to text or enrichment automatically select a new key. Stock, prices, runs, tenant membership and rankings are queried afresh. There is no persisted attribute index or migration. Filtering still scans text, and ranking holds the qualifying results in memory.
+
+The existing Shopify and Fashionpedia rules require the same garment and a shared feature beyond color or audience. Conflicting structural attributes or audiences disqualify a pair. Two or more substantive agreements with no known disagreements qualify as a comparable style. Other positive scores are weak alternatives. Within each group, substantive agreements earn two points, shared color earns one and each difference costs one. Product ID breaks ties. The API sorts before taking 12 rows, then loads their offer evidence. No cross-store identity is inferred from a title, image or store-local ID.
+
+### Reproduce the local measurement
+
+From `apps/api`, run `python benchmark_matches.py` with the API dependencies installed and commit `b649e65` available locally. The script creates 20,273 synthetic one-size listings at 14 stores in memory, with mixed garment types and some sold-out variants. It times the Python route including SQL and evidence retrieval, excluding HTTP and serialization. The baseline imports the matching and classification files from that commit with the current shared helpers. Each cold result is the first call, followed by ten calls for the warm median.
+
+| Local SQLite run | Cold | Warm median | Candidates scored | First product ID |
+|---|---:|---:|---:|---:|
+| Previous first window | 113.0 ms | 103.5 ms | 600 | 8 |
+| Global ranking | 349.4 ms | 145.1 ms | 4,770 | 20,273 |
+
+The global result took 41.6 ms longer at the warm median and found the planted best hit. This fixture measures retrieval and ordering only. A separate local PostgreSQL run on the same synthetic catalog returned ID 20,273 first after checking 4,770 candidates. The first request took 233.4 ms and the median of five subsequent requests was 87.6 ms. Hosted PostgreSQL latency and a representative blind evaluation remain open. Record top-five precision, misses, coverage and recall against Shopify taxonomy alone before claiming the 90% precision and five-point recall improvement targets.
 
 ## Decision log
 

@@ -2,6 +2,7 @@
 import json
 import re
 from pathlib import Path
+from functools import lru_cache
 
 VOCAB = json.loads(Path(__file__).with_name("fashion_data").joinpath("vocabulary.json").read_text())
 
@@ -90,7 +91,13 @@ _STYLES = {k: _compile(v) for k, v in STYLES.items()}
 
 def classify(product):
     """Return None for unsupported products, else a JSON-ready evidence record."""
-    fields = {f: _text(getattr(product, f, None)) for f in (*FIELDS, *EXTRA.values())}
+    return _profile(tuple(getattr(product, f, None) for f in (*FIELDS, *EXTRA.values())))
+
+
+@lru_cache(maxsize=32768)
+def _profile(inputs):
+    # Read-only classification only. Never cache eligibility, tenant rows or prices.
+    fields = dict(zip((*FIELDS, *EXTRA.values()), map(_text, inputs)))
     if any(_EXCLUDE.search(fields[f]) for f in ("title", "raw_category", "normalized_category")):
         return None
     for field in FIELDS:
@@ -144,5 +151,21 @@ def compare(anchor, other):
     score = 2 * len(strong) + int("Color" in same) - len(different)
     if not strong or score < 1:
         return None
-    return {"score": score, "strength": "Strong" if score >= 4 and not different else "Possible",
+    comparable = len(strong) >= 2 and not different
+    return {"score": score, "strength": "Strong" if comparable else "Possible",
+            "relationship": "Comparable style" if comparable else "Weak alternative",
             "shared": same, "differences": different}
+
+def feature_tokens(profile):
+    """Necessary substrings for a non-color agreement, including every synonym."""
+    tokens = set()
+    for key, attr in profile["attributes"].items():
+        if key in ("Color", "Audience"):
+            continue
+        rules = STYLES[profile["kind"]] if key == "Style" else RULES[key]
+        for aliases in rules:
+            if aliases.split("|")[0] == attr["value"]:
+                tokens.update(max(alias.split(), key=len) for alias in aliases.split("|"))
+        if attr["value"] == "faux leather":
+            tokens.add("leather")
+    return tokens

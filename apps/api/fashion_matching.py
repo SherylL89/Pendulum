@@ -1,4 +1,4 @@
-"""Read-only cross-store comparison. Keyset pages bound CPU, payload and memory."""
+"""Rank eligible competitors globally. Search uses ID cursors, ranked pages use offsets."""
 from pricing import fresh_since, eligible, market
 from catalog import offer_details
 
@@ -8,13 +8,12 @@ from sqlalchemy.orm import Session
 
 from auth import current_tenant
 from db import get_db
-from fashion_rules import GARMENTS, classify, compare
+from fashion_rules import GARMENTS, classify, compare, feature_tokens
 from models import ProductV2 as Product, Source, SourceRun, Variant, VariantSnapshot as Snapshot
 from signals import _watched
 
 router = APIRouter(prefix="/matches")
 PAGE = 12
-WINDOW = 600
 MAX_ID = 2**31 - 1
 
 
@@ -83,27 +82,43 @@ def matches(product_id: int, after: int = Query(0, ge=0, le=MAX_ID),
     if not set(anchor["attributes"]) - {"Color", "Audience"}:
         return {**result, "reason": "Too little detail to compare styles. Look for a fabric, cut, print or other garment feature."}
 
-    # A loose SQL filter admits false positives, which the stricter word rules
-    # remove. The final word also covers punctuation variants such as T-shirt.
+    # Both SQL tests are necessary, never sufficient. Keep all aliases and
+    # normalized fields, then enforce word boundaries and conflicts in Python.
     words = {alias.split()[-1] for alias in GARMENTS[anchor["kind"]][2].split("|")}
     text = func.lower(Product.title + " " + func.coalesce(Product.raw_category, "") + " " +
                       func.coalesce(Product.normalized_subcategory, "") + " " +
                       func.coalesce(Product.normalized_category, ""))
-    query = current.where(Product.source_id != row.source_id, Product.id > after,
-                          or_(*(text.contains(w) for w in sorted(words))))
-    candidates = db.execute(query.order_by(Product.id).limit(WINDOW + 1)).all()
-    if len(candidates) > WINDOW:
-        result["next"] = candidates[WINDOW - 1].id
+    attributes = (text + " " + func.lower(func.coalesce(Product.normalized_material, "") + " " +
+                  func.coalesce(Product.normalized_color, "") + " " + func.coalesce(Product.normalized_print, "")))
+    query = current.where(Product.source_id != row.source_id,
+                          or_(*(text.contains(w) for w in sorted(words))),
+                          or_(*(attributes.contains(w) for w in sorted(feature_tokens(anchor)))))
     ranked = []
-    for candidate in candidates[:WINDOW]:
+    # Stream narrow candidates. Only fetch image, vendor and offer evidence
+    # for the requested page. Profiles are keyed by all classifier inputs.
+    fields = (Product.id, Product.title, Product.raw_category, Product.normalized_category,
+              Product.normalized_subcategory, Product.normalized_material,
+              Product.normalized_color, Product.normalized_print)
+    for candidate in db.execute(query.with_only_columns(*fields).execution_options(yield_per=512)):
         result["checked"] += 1
         profile = classify(candidate)
         if evidence := compare(anchor, profile):
-            ranked.append((candidate, {**evidence, "profile": profile}))
-    top = sorted(ranked, key=lambda pair: (-pair[1]["score"], pair[0].id))[:PAGE]
-    by_id = {candidate.id: evidence for candidate, evidence in top}
-    result["matches"] = [{**card, **by_id[card["id"]], "delta": _delta(base, card)}
-                         for card in _cards(db, [candidate for candidate, _ in top])]
+            ranked.append((evidence["strength"] != "Strong", -evidence["score"],
+                           candidate.id, evidence, profile))
+    ranked.sort(key=lambda item: item[:3])
+    result["total"] = len(ranked)
+    page = ranked[after:after + PAGE]
+    if after + PAGE < len(ranked):
+        result["next"] = after + PAGE
+    if page:
+        records = db.execute(current.where(Product.id.in_([r[2] for r in page]))).all()
+        cards = {card["id"]: card for card in _cards(db, records)}
+        for _, _, pid, evidence, profile in page:
+            if card := cards.get(pid):
+                result["matches"].append({**card, **evidence, "profile": profile,
+                                          "delta": _delta(base, card)})
     if not ranked:
-        result["reason"] = "No comparable style in this group. We need another watched store with the same garment and a shared feature."
+        result["reason"] = "No suitable match. Other eligible stores need a shared garment and feature without conflicting cuts or fits."
+    elif not page:
+        result["reason"] = "No more results. Return to the first page to see the current ranking."
     return result
