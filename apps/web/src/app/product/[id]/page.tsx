@@ -1,5 +1,7 @@
 "use client";
 
+import { useParams } from "next/navigation";
+
 import { useApi } from "@/lib/useApi";
 import Link from "next/link";
 import { type ProductT } from "@/lib/api";
@@ -15,7 +17,8 @@ type Variant = {
 };
 type Detail = ProductT & { variant_list: Variant[]; history: Day[] };
 
-export default function ProductDetail({ params }: { params: { id: string } }) {
+export default function ProductDetail() {
+  const params = useParams<{ id: string }>();
   const { data: p, failed } = useApi<Detail>(`/products/${params.id}`);
   if (!failed && !p) return <p>Loading…</p>;
   if (!p) return <p role="alert">Unable to load data.</p>;

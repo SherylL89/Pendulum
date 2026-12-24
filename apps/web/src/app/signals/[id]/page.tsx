@@ -1,5 +1,7 @@
 "use client";
 
+import { useParams } from "next/navigation";
+
 import Link from "next/link";
 import SignalEvidence, { ConfidenceChip } from "@/components/SignalEvidence";
 import Swatch from "@/components/Swatch";
@@ -7,7 +9,8 @@ import { formatDate, formatSummary, TYPE_LABEL, type SignalHistory } from "@/lib
 import { useApi } from "@/lib/useApi";
 
 /** Every signal of one product. /product/[id] shows its prices and variants. */
-export default function SignalProduct({ params }: { params: { id: string } }) {
+export default function SignalProduct() {
+  const params = useParams<{ id: string }>();
   const { data: p, failed } = useApi<SignalHistory>(`/signals/${params.id}`);
 
   return (
